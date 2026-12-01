@@ -123,6 +123,9 @@ static void timedUIChecks(UIViewController *form,UITextView *coordinates,NSDicti
         check([cell.textLabel.text isEqual:@"Fixture stop 1"] && [cell.detailTextLabel.text containsString:@"00:35:00"],@"dwell list includes matched name recorded duration and distance");
         [form.navigationController popViewControllerAnimated:NO];
         [form loadRecord:saved];check(mode.selectedSegmentIndex==0,@"ordinary saved route restores manual mode");
+        NSDictionary *history=[BLDLibrary.sharedLibrary snapshot][@"history"][0];
+        check([BLDLibrary.sharedLibrary removeFrom:@"history" identifier:history[@"id"] error:NULL],@"timed fixture history cleanup");
+        check([BLDLibrary.sharedLibrary removeFrom:@"routes" identifier:timed[@"id"] error:NULL],@"timed fixture route cleanup");
         completion();
     });
 }

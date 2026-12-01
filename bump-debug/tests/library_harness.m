@@ -92,7 +92,7 @@ int main(int argc,char **argv){@autoreleasepool{
     for(NSUInteger i=0;i<10000;i++){[maximumPoints addObject:@[@(-89.99999999),@(-179.99999999)]];[maximumTimes addObject:@(i)];}
     NSString *maximumText=BLDCoordinateText(maximumPoints);NSDictionary *maximumTimeline=@{@"offsets":maximumTimes,@"coordinateText":maximumText};
     REQUIRE(maximumText.length>262144 && BLDValidateTimeline(maximumPoints,maximumTimeline,&error),"maximum timed route accommodates full signed coordinate widths");
-    REQUIRE([store saveDraft:@{@"coordinates":maximumText,@"speed":@"0",@"accuracy":@"5",@"timeline":maximumTimeline,@"timedEnabled":@YES} error:&error],"maximum-width10000point draft persists without truncation");
+    REQUIRE(([store saveDraft:@{@"coordinates":maximumText,@"speed":@"0",@"accuracy":@"5",@"timeline":maximumTimeline,@"timedEnabled":@YES} error:&error]),"maximum-width10000point draft persists without truncation");
     REQUIRE(![[BLDLibrary alloc] initWithURL:file].loadError,"maximum-width timed draft reopens");
     NSMutableDictionary *invalidTime=[timeline mutableCopy];invalidTime[@"offsets"]=@[@0];
     REQUIRE(![store addTo:@"routes" name:@"Invalid" points:timedPoints timeline:invalidTime speed:0 accuracy:5 error:&error],"mismatched timing never enters saved routes");
