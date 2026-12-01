@@ -124,7 +124,7 @@ NSData *BLDReadImportURL(NSURL *url,NSError **error) {
             BOOL valid=[root isKindOfClass:NSDictionary.class] && [root[@"schema"] isEqual:@1] && [root[@"draft"] isKindOfClass:NSDictionary.class];
             if(valid){
                 NSDictionary *draft=root[@"draft"];
-                for(NSString *key in @[@"coordinates",@"speed",@"accuracy"]){id value=draft[key];if(value && (![value isKindOfClass:NSString.class] || [value length]>([key isEqual:@"coordinates"]?262144:64)))valid=NO;}
+                for(NSString *key in @[@"coordinates",@"speed",@"accuracy"]){id value=draft[key];if(value && (![value isKindOfClass:NSString.class] || [value length]>([key isEqual:@"coordinates"]?320000:64)))valid=NO;}
                 if(draft[@"background"] && ![draft[@"background"] isKindOfClass:NSNumber.class])valid=NO;
                 if(draft[@"timedEnabled"] && ![draft[@"timedEnabled"] isKindOfClass:NSNumber.class])valid=NO;
                 if(draft[@"timeline"] && !BLDValidateTimeline(BLDParseCoordinates(draft[@"coordinates"],10000,NULL),draft[@"timeline"],NULL))valid=NO;
@@ -153,7 +153,7 @@ NSData *BLDReadImportURL(NSURL *url,NSError **error) {
 }
 - (BOOL)saveDraft:(NSDictionary *)draft error:(NSError **)error {
     NSMutableDictionary *clean=[NSMutableDictionary dictionary];
-    for(NSString *key in @[@"coordinates",@"speed",@"accuracy"]){id value=draft[key];if(![value isKindOfClass:NSString.class] || [value length]>([key isEqual:@"coordinates"]?262144:64))return fail(error,@"入力の保存サイズを確認してください。");clean[key]=value;}
+    for(NSString *key in @[@"coordinates",@"speed",@"accuracy"]){id value=draft[key];if(![value isKindOfClass:NSString.class] || [value length]>([key isEqual:@"coordinates"]?320000:64))return fail(error,@"入力の保存サイズを確認してください。");clean[key]=value;}
     clean[@"background"]=[draft[@"background"] isKindOfClass:NSNumber.class]?@([draft[@"background"] boolValue]):@YES;
     if(draft[@"timeline"]){NSArray *points=BLDParseCoordinates(clean[@"coordinates"],10000,error);if(!BLDValidateTimeline(points,draft[@"timeline"],error))return NO;clean[@"timeline"]=draft[@"timeline"];}
     if(draft[@"timedEnabled"])clean[@"timedEnabled"]=@([draft[@"timedEnabled"] boolValue]);

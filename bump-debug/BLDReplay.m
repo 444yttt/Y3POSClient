@@ -12,7 +12,7 @@ BOOL BLDValidateTimeline(NSArray *points,NSDictionary *timeline,NSError **error)
         id value=times[i];double t=[value isKindOfClass:NSNumber.class]?[value doubleValue]:NAN;
         if(!pair(points[i]) || !isfinite(t) || (i==0?t!=0:t<=[times[i-1] doubleValue]))return bad(error,@"GPX時刻は逆転や異なる位置での同時刻を含めず、昇順にしてください。");
     }
-    id text=timeline[@"coordinateText"];if(text && (![text isKindOfClass:NSString.class] || [text length]>262144))return bad(error,@"座標と時刻の保存情報が不正です。");
+    id text=timeline[@"coordinateText"];if(text && (![text isKindOfClass:NSString.class] || [text length]>320000))return bad(error,@"座標と時刻の保存情報が不正です。");
     id start=timeline[@"sourceStart"];if(start && (![start isKindOfClass:NSString.class] || [start length]>128))return bad(error,@"元の開始時刻が不正です。");
     id names=timeline[@"waypoints"];if(names && (![names isKindOfClass:NSArray.class] || [names count]>1000))return bad(error,@"地点メモが多すぎます。");
     for(id item in names){
