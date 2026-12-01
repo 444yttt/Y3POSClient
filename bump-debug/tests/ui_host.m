@@ -121,12 +121,17 @@ static void timedUIChecks(UIViewController *form,UITextView *coordinates,NSDicti
         check([list isKindOfClass:UITableViewController.class] && [list.tableView numberOfRowsInSection:0]==11,@"dwell list shows11 stops");
         UITableViewCell *cell=[list.tableView.dataSource tableView:list.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
         check([cell.textLabel.text isEqual:@"Fixture stop 1"] && [cell.detailTextLabel.text containsString:@"00:35:00"],@"dwell list includes matched name recorded duration and distance");
-        [form.navigationController popViewControllerAnimated:NO];
-        [form loadRecord:saved];check(mode.selectedSegmentIndex==0,@"ordinary saved route restores manual mode");
-        NSDictionary *history=[BLDLibrary.sharedLibrary snapshot][@"history"][0];
-        check([BLDLibrary.sharedLibrary removeFrom:@"history" identifier:history[@"id"] error:NULL],@"timed fixture history cleanup");
-        check([BLDLibrary.sharedLibrary removeFrom:@"routes" identifier:timed[@"id"] error:NULL],@"timed fixture route cleanup");
-        completion();
+        UINavigationController *nav=form.navigationController;
+        [nav popViewControllerAnimated:NO];
+        waitFor(^BOOL{return nav.topViewController==form && form.view.window!=nil && form.transitionCoordinator==nil && nav.transitionCoordinator==nil;},200,^{
+            [form loadRecord:saved];check(mode.selectedSegmentIndex==0,@"ordinary saved route restores manual mode");
+            NSDictionary *history=[BLDLibrary.sharedLibrary snapshot][@"history"][0];
+            check([BLDLibrary.sharedLibrary removeFrom:@"history" identifier:history[@"id"] error:NULL],@"timed fixture history cleanup");
+            check([BLDLibrary.sharedLibrary removeFrom:@"routes" identifier:timed[@"id"] error:NULL],@"timed fixture route cleanup");
+            // A nonanimated navigation pop still commits its responder hierarchy
+            // on the next UI turn. Do not start the keyboard test inside it.
+            after(0.5,completion);
+        });
     });
 }
 static void libraryChecks(UIViewController *form,dispatch_block_t completion) {
