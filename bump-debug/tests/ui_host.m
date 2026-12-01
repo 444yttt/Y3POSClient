@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import "../BLDState.h"
 #import "../BLDLibrary.h"
+#import "../BLDReplay.h"
 #import <math.h>
 #import <stdlib.h>
 #import <objc/runtime.h>
@@ -13,9 +14,12 @@ BOOL BLDBackgroundEnabled(void){return backgroundPreference;}
 - (void)saveRouteNamed:(NSString *)name;
 - (void)loadRecord:(NSDictionary *)item;
 - (void)importURL:(NSURL *)url;
+- (void)applyImport:(NSDictionary *)item sourceName:(NSString *)name;
+- (void)start;
+- (NSDictionary *)activeTimeline;
 @end
 static NSUInteger starts, stops, checks;
-static NSArray *lastPoints;
+static NSArray *lastPoints,*lastOffsets;
 static double lastSpeed,lastAccuracy;
 static UIWindow *hostWindow;
 static UIViewController *hostRoot;
@@ -35,6 +39,7 @@ BOOL BLDStart(NSArray<NSArray<NSNumber *> *> *points, double speed, double accur
     lastPoints=points;lastSpeed=speed;lastAccuracy=accuracy;
     enabled = YES; starts++; return YES;
 }
+BOOL BLDStartTimed(NSArray *points,NSArray *offsets,double accuracy,NSError **error){lastOffsets=offsets;return BLDStart(points,0,accuracy,error);}
 void BLDStop(void) { enabled = NO; stops++; }
 BOOL BLDIsEnabled(void) { return enabled; }
 NSString *BLDStatusText(void) { return enabled ? @"UI fixture: input ON" : @"UI fixture: input OFF"; }
@@ -91,6 +96,36 @@ static void waitFor(BOOL (^condition)(void),NSUInteger tries,dispatch_block_t co
     check(tries>0,@"asynchronous UI action finishes within deadline");
     after(0.1,^{waitFor(condition,tries-1,completion);});
 }
+static void timedUIChecks(UIViewController *form,UITextView *coordinates,NSDictionary *saved,dispatch_block_t completion){
+    NSError *error=nil;NSData *data=[NSData dataWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"timed-route" withExtension:@"gpx"]];
+    NSArray *items=BLDImportCandidates(data,@"gpx",&error);check(items.count==1,@"synthetic timed GPX imports");
+    [form applyImport:items[0] sourceName:@"Timed fixture"];
+    UISegmentedControl *mode=(UISegmentedControl *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqual:@"bld.playbackMode"];});
+    UILabel *summary=(UILabel *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqual:@"bld.routeSummary"];});
+    check(mode.selectedSegmentIndex==1 && !enabled && starts==0,@"timed GPX selects recorded time without auto-start");
+    check([summary.text containsString:@"06:00:00"] && [summary.text containsString:@"11か所"],@"duration distance and dwell summary visible");
+    check(BLDParseCoordinates(coordinates.text,10000,NULL).count==1024,@"UI retains more than256 timed points");
+    [form saveRouteNamed:@"Timed fixture"];
+    NSDictionary *timed=[BLDLibrary.sharedLibrary snapshot][@"routes"][0];
+    check([timed[@"timeline"][@"offsets"] count]==1024,@"UI saves all timing offsets");
+    [form loadRecord:timed];check([form activeTimeline]!=nil && mode.selectedSegmentIndex==1,@"saved route restores timing mode");
+    [form start];check(enabled && starts==1 && lastPoints.count==1024 && lastOffsets.count==1024 && lastSpeed==0,@"start dispatches recorded offsets instead of manual speed");
+    check([BLDLibrary.sharedLibrary snapshot][@"history"][0][@"timeline"]!=nil,@"start history retains timing");
+    BLDStop();enabled=NO;starts=0;stops=0;lastOffsets=nil;
+    coordinates.text=[coordinates.text stringByAppendingString:@"\n50,11"];
+    check([form activeTimeline]==nil,@"coordinate edits cannot reuse stale timing");
+    [form loadRecord:timed];
+    [button(nil,@"bld.showStays") sendActionsForControlEvents:UIControlEventTouchUpInside];
+    after(0.6,^{
+        UITableViewController *list=(UITableViewController *)form.navigationController.topViewController;
+        check([list isKindOfClass:UITableViewController.class] && [list.tableView numberOfRowsInSection:0]==11,@"dwell list shows11 stops");
+        UITableViewCell *cell=[list.tableView.dataSource tableView:list.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+        check([cell.textLabel.text isEqual:@"Fixture stop 1"] && [cell.detailTextLabel.text containsString:@"00:35:00"],@"dwell list includes matched name recorded duration and distance");
+        [form.navigationController popViewControllerAnimated:NO];
+        [form loadRecord:saved];check(mode.selectedSegmentIndex==0,@"ordinary saved route restores manual mode");
+        completion();
+    });
+}
 static void libraryChecks(UIViewController *form,dispatch_block_t completion) {
     UITextView *coordinates=(UITextView *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqualToString:@"bld.coordinates"];});
     NSString *initial=coordinates.text;
@@ -132,9 +167,11 @@ static void libraryChecks(UIViewController *form,dispatch_block_t completion) {
                                 check(imported.count==2 && !enabled && starts==0,@"file import loads all points without starting injection");
                                 [form loadRecord:saved];
                                 check([BLDParseCoordinates(coordinates.text,256,NULL)[0][0] doubleValue]==35.681236,@"saved route can replace imported draft");
-                                coordinates.text=initial;
-                                [NSFileManager.defaultManager removeItemAtURL:url error:NULL];
-                                completion();
+                                timedUIChecks(form,coordinates,saved,^{
+                                    coordinates.text=initial;
+                                    [NSFileManager.defaultManager removeItemAtURL:url error:NULL];
+                                    completion();
+                                });
                             });
                         }];
                     });
@@ -159,7 +196,7 @@ static void openDebugChecks(void) {
         [toggle sendActionsForControlEvents:UIControlEventTouchUpInside];
         check(!copy.hidden,@"diagnostics can be expanded");
         [copy sendActionsForControlEvents:UIControlEventTouchUpInside];
-        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v4-library"],@"diagnostic copy identifies keyboard revision");
+        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v5-timed-gpx"],@"diagnostic copy identifies keyboard revision");
         [toggle sendActionsForControlEvents:UIControlEventTouchUpInside];
         UITextView *coordinates=(UITextView *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqualToString:@"bld.coordinates"];});
         UITextField *speed=(UITextField *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqualToString:@"bld.speed"];});

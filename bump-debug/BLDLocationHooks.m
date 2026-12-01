@@ -90,6 +90,10 @@ BOOL BLDBackgroundPolicyApply(id object,BOOL enabled,BOOL locationModeAllowed) {
 }
 @property(nonatomic, strong) NSHashTable<CLLocationManager *> *managers;
 @property(nonatomic) BOOL backgroundEnabled;
+@property(nonatomic,strong) NSData *timedPoints;
+@property(nonatomic,strong) NSData *timedOffsets;
+@property(nonatomic,strong) NSData *timedDistances;
+@property(nonatomic) double stoppedElapsed;
 @end
 @implementation BLDController
 @end
@@ -178,7 +182,8 @@ static CLLocation *BLDSampledLocation(NSDate *timestamp, NSUInteger generation) 
         if (!controller->enabled || controller->generation != generation) return nil;
         double age = timestamp ? MIN(0.0, timestamp.timeIntervalSinceNow) : 0.0;
         double elapsed = MAX(0.0, NSProcessInfo.processInfo.systemUptime - controller->startedAt + age);
-        if (!BLDRouteSample(controller->points, controller->count, controller->speed, elapsed, &sample)) return nil;
+        BOOL ok=controller.timedPoints ? BLDTimedRouteSample(controller.timedPoints.bytes,controller.timedOffsets.bytes,controller.timedOffsets.length/sizeof(double),elapsed,&sample) : BLDRouteSample(controller->points, controller->count, controller->speed, elapsed, &sample);
+        if(!ok)return nil;
         accuracy = controller->accuracy;
     }
     CLLocation *location = [[CLLocation alloc] initWithCoordinate:CLLocationCoordinate2DMake(sample.point.latitude, sample.point.longitude)
@@ -330,6 +335,7 @@ BOOL BLDStart(NSArray<NSArray<NSNumber *> *> *route, double speed, double accura
     }
     BLDController *controller = BLDShared();
     @synchronized(controller) {
+        controller.timedPoints=nil;controller.timedOffsets=nil;controller.timedDistances=nil;
         memcpy(controller->points, parsed, route.count * sizeof(BLDPoint));
         controller->count = route.count;
         controller->speed = speed;
@@ -344,10 +350,44 @@ BOOL BLDStart(NSArray<NSArray<NSNumber *> *> *route, double speed, double accura
     return YES;
 }
 
+BOOL BLDStartTimed(NSArray<NSArray<NSNumber *> *> *route,NSArray<NSNumber *> *offsets,double accuracy,NSError **error) {
+    NSString *reason=nil;
+    if(BLDInstalledCount!=2)reason=@"このバージョンの位置更新処理を確認できません。";
+    else if(!route.count || route.count>BLD_TIMED_MAX_POINTS || offsets.count!=route.count || !isfinite(accuracy) || accuracy<=0)reason=@"GPXの地点・時刻・精度を確認してください。";
+    if(reason){if(error)*error=[NSError errorWithDomain:@"BumpLocationDebug" code:2 userInfo:@{NSLocalizedDescriptionKey:reason}];return NO;}
+    NSMutableData *pointData=[NSMutableData dataWithLength:route.count*sizeof(BLDPoint)];
+    NSMutableData *timeData=[NSMutableData dataWithLength:route.count*sizeof(double)];
+    NSMutableData *distances=[NSMutableData dataWithLength:route.count*sizeof(double)];
+    BLDPoint *points=pointData.mutableBytes;double *times=timeData.mutableBytes,*cumulative=distances.mutableBytes;
+    if(!reason)for(NSUInteger i=0;i<route.count;i++){
+        id pair=route[i],time=offsets[i];
+        if(![pair isKindOfClass:NSArray.class] || [pair count]!=2 || ![pair[0] isKindOfClass:NSNumber.class] || ![pair[1] isKindOfClass:NSNumber.class] || ![time isKindOfClass:NSNumber.class]){reason=@"GPXの座標・時刻が不正です。";break;}
+        points[i]=(BLDPoint){[pair[0] doubleValue],[pair[1] doubleValue]};times[i]=[time doubleValue];
+        if(i)cumulative[i]=cumulative[i-1]+BLDDistance(points[i-1],points[i]);
+    }
+    BLDSample sample;if(!reason && !BLDTimedRouteSample(points,times,route.count,0,&sample))reason=@"GPX時刻は0秒から昇順で指定してください。";
+    if(reason){if(error)*error=[NSError errorWithDomain:@"BumpLocationDebug" code:2 userInfo:@{NSLocalizedDescriptionKey:reason}];return NO;}
+    BLDController *controller=BLDShared();
+    @synchronized(controller){controller.timedPoints=[pointData copy];controller.timedOffsets=[timeData copy];controller.timedDistances=[distances copy];controller.stoppedElapsed=0;controller->accuracy=accuracy;controller->startedAt=NSProcessInfo.processInfo.systemUptime;controller->generation++;controller->enabled=YES;}
+    BLDEnsureTimer();NSArray *managers;@synchronized(controller){managers=controller.managers.allObjects;}for(CLLocationManager *manager in managers)BLDUpdateBackground(manager);return YES;
+}
+static NSString *BLDTimedStatus(void) {
+    BLDController *controller=BLDShared();
+    @synchronized(controller){
+        if(!controller.timedPoints)return @"";
+        NSUInteger count=controller.timedOffsets.length/sizeof(double);const double *times=controller.timedOffsets.bytes,*distances=controller.timedDistances.bytes;
+        double duration=times[count-1],elapsed=MIN(duration,MAX(0,controller->enabled?NSProcessInfo.processInfo.systemUptime-controller->startedAt:controller.stoppedElapsed));
+        NSUInteger lo=0,hi=count-1;while(hi-lo>1){NSUInteger mid=lo+(hi-lo)/2;if(times[mid]<=elapsed)lo=mid;else hi=mid;}
+        double travelled=elapsed>=duration?distances[count-1]:distances[lo]+(distances[hi]-distances[lo])*(elapsed-times[lo])/(times[hi]-times[lo]);
+        BLDSample sample;BLDTimedRouteSample(controller.timedPoints.bytes,times,count,elapsed,&sample);
+        return [NSString stringWithFormat:@"\nGPX時刻再生：%.0f / %.0f秒（%@）\n移動距離：%.3f / %.3fkm",elapsed,duration,sample.finished?@"到着":(sample.speed==0?@"滞在":@"移動"),travelled/1000,distances[count-1]/1000];
+    }
+}
+
 void BLDStop(void) {
     BLDController *controller = BLDShared();
     NSArray *managers;
-    @synchronized(controller) { controller->enabled = NO; controller->generation++; managers=controller.managers.allObjects; }
+    @synchronized(controller) { if(controller->enabled)controller.stoppedElapsed=MAX(0,NSProcessInfo.processInfo.systemUptime-controller->startedAt);controller->enabled = NO; controller->generation++; managers=controller.managers.allObjects; }
     for(CLLocationManager *manager in managers)BLDUpdateBackground(manager);
 }
 
@@ -369,9 +409,10 @@ NSString *BLDStatusText(void) {
             if (BLDDelegateIndex(manager.delegate) >= 0) managers++;
         }
     }
-    return [NSString stringWithFormat:@"位置情報の置換：%@\n対象フック：%lu/2　位置取得：%lu\n更新の受信：%lu　注入：%lu（定期：%lu）\nBump内部への合成入力です。システム全体の位置や、Core Locationの出所判定の実装は書き換えません。\n背景継続：%@（位置情報の許可・iOSの稼働が必要）",
+    NSString *base=[NSString stringWithFormat:@"位置情報の置換：%@\n対象フック：%lu/2　位置取得：%lu\n更新の受信：%lu　注入：%lu（定期：%lu）\nBump内部への合成入力です。システム全体の位置や、Core Locationの出所判定の実装は書き換えません。\n背景継続：%@（位置情報の許可・iOSの稼働が必要）",
         on ? @"ON" : @"OFF", (unsigned long)BLDInstalledCount, (unsigned long)managers,
         (unsigned long)received, (unsigned long)injected, (unsigned long)synthetic, BLDBackgroundEnabled() ? @"有効" : @"無効"];
+    return [base stringByAppendingString:BLDTimedStatus()];
 }
 
 static void (*BLDOriginalSetDelegate)(id, SEL, id);

@@ -154,7 +154,34 @@ static void maximum_path_and_symmetry(void) {
     close_to(BLDDistance(s.point, b), distance / 2.0, 1e-6);
 }
 
+static void timed_replay(void) {
+    BLDPoint p[]={{0,0},{0,.01},{0,.01},{0,.02},{0,.02}};
+    double t[]={0,10,2110,2120,2624.273};BLDSample s;
+    assert(BLDTimedRouteSample(p,t,5,5,&s));
+    close_to(s.point.longitude,.005,1e-8);close_to(s.speed,BLDDistance(p[0],p[1])/10,1e-8);
+    assert(BLDTimedRouteSample(p,t,5,10,&s));assert(s.speed==0 && !s.finished && s.course==-1);
+    assert(BLDTimedRouteSample(p,t,5,2109,&s));close_to(s.point.longitude,.01,1e-8);assert(s.speed==0 && !s.finished);
+    assert(BLDTimedRouteSample(p,t,5,2115,&s));close_to(s.point.longitude,.015,1e-8);
+    assert(BLDTimedRouteSample(p,t,5,2300,&s));assert(s.speed==0 && !s.finished);
+    assert(BLDTimedRouteSample(p,t,5,2624.273,&s));assert(s.speed==0 && s.finished);
+    assert(BLDTimedRouteSample(p,t,5,1e8,&s));assert(s.finished);
+    BLDSample before=s;double invalid[]={0,10,10,2120,2624.273};
+    assert(!BLDTimedRouteSample(p,invalid,5,0,&s));assert(memcmp(&before,&s,sizeof(s))==0);
+    assert(!BLDTimedRouteSample(p,t,5,NAN,&s));assert(!BLDTimedRouteSample(p,t,5,-1,&s));
+    assert(!BLDTimedRouteSample(NULL,t,5,0,&s));assert(!BLDTimedRouteSample(p,NULL,5,0,&s));
+    assert(!BLDTimedRouteSample(p,t,0,0,&s));assert(!BLDTimedRouteSample(p,t,5,0,NULL));
+    double badFirst[]={1,10};assert(!BLDTimedRouteSample(p,badFirst,2,0,&s));
+    double badLast[]={0,INFINITY};assert(!BLDTimedRouteSample(p,badLast,2,0,&s));
+    BLDPoint badPoint[]={{91,0}};assert(!BLDTimedRouteSample(badPoint,t,1,0,&s));
+    assert(BLDTimedRouteSample(p,t,1,0,&s) && s.finished);
+    BLDPoint many[BLD_TIMED_MAX_POINTS];double times[BLD_TIMED_MAX_POINTS];
+    for(size_t i=0;i<BLD_TIMED_MAX_POINTS;i++){many[i]=(BLDPoint){50,10};times[i]=(double)i*10;}
+    assert(BLDTimedRouteSample(many,times,BLD_TIMED_MAX_POINTS,21600,&s));assert(!s.finished && s.speed==0);
+    assert(!BLDTimedRouteSample(many,times,BLD_TIMED_MAX_POINTS+1,0,&s));
+}
+
 int main(void) {
+    timed_replay();
     equator_and_arrival();
     dateline_and_poles();
     stationary_and_duplicates();

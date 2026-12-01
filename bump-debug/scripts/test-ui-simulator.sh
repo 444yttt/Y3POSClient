@@ -45,7 +45,8 @@ PY
 sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios16.0-simulator" -isysroot "$sdk" \
   -fobjc-arc -fmodules -O1 -Wall -Wextra -Werror -framework UIKit -framework Foundation -framework UniformTypeIdentifiers \
-  "$project_dir/BLDDebugUI.m" "$project_dir/BLDLibrary.m" "$project_dir/tests/ui_host.m" -o "$app/BLDUIHost"
+  "$project_dir/BLDDebugUI.m" "$project_dir/BLDLibrary.m" "$project_dir/BLDReplay.m" "$project_dir/BLDRoute.c" "$project_dir/tests/ui_host.m" -o "$app/BLDUIHost"
+cp "$project_dir/tests/fixtures/timed-route.gpx" "$app/timed-route.gpx"
 codesign --force --sign - --timestamp=none "$app"
 xcrun simctl boot "$device_id"
 xcrun simctl bootstatus "$device_id" -b

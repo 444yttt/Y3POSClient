@@ -154,3 +154,24 @@ int BLDRouteSample(const BLDPoint *points, size_t count, double speed,
     *sample = result;
     return 1;
 }
+
+int BLDTimedRouteSample(const BLDPoint *points, const double *offsets, size_t count,
+                        double elapsed, BLDSample *sample) {
+    if (!points || !offsets || !sample || count==0 || count>BLD_TIMED_MAX_POINTS ||
+        !isfinite(elapsed) || elapsed<0 || offsets[0]!=0) return 0;
+    for(size_t i=0;i<count;i++) {
+        if(!BLDPointIsValid(points[i]) || !isfinite(offsets[i]) || offsets[i]<0 ||
+           (i && offsets[i]<=offsets[i-1])) return 0;
+    }
+    if(count==1 || elapsed>=offsets[count-1]) {
+        BLDSample result={points[count-1],0,-1,1};*sample=result;return 1;
+    }
+    size_t lo=0,hi=count-1;
+    while(hi-lo>1) {size_t mid=lo+(hi-lo)/2;if(offsets[mid]<=elapsed)lo=mid;else hi=mid;}
+    double distance=BLDDistance(points[lo],points[hi]);
+    if(distance<=BLDDuplicateMetres) {
+        BLDSample result={points[lo],0,-1,0};*sample=result;return 1;
+    }
+    *sample=interpolate(points[lo],points[hi],(elapsed-offsets[lo])/(offsets[hi]-offsets[lo]),
+                        distance/(offsets[hi]-offsets[lo]));return 1;
+}

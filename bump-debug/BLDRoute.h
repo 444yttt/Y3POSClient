@@ -8,6 +8,7 @@ extern "C" {
 #endif
 
 #define BLD_ROUTE_MAX_POINTS 256
+#define BLD_TIMED_MAX_POINTS 10000
 
 typedef struct {
     double latitude;
@@ -38,6 +39,11 @@ double BLDDistance(BLDPoint a, BLDPoint b);
  */
 int BLDRouteSample(const BLDPoint *points, size_t count, double speed,
                    double elapsed, BLDSample *sample);
+
+/* Relative GPX seconds, strictly increasing from zero. Repeated positions hold
+ * with speed0 until the next time. Completed replay holds the final point. */
+int BLDTimedRouteSample(const BLDPoint *points, const double *offsets, size_t count,
+                        double elapsed, BLDSample *sample);
 
 #ifdef __cplusplus
 }

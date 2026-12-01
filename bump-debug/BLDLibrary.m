@@ -1,4 +1,5 @@
 #import "BLDLibrary.h"
+#import "BLDReplay.h"
 #import <TargetConditionals.h>
 #include <math.h>
 static const NSUInteger BLDImportLimit=2*1024*1024;
@@ -71,43 +72,6 @@ static BOOL appendJSONGeometry(NSDictionary *geometry,NSString *name,NSMutableAr
         [out addObject:candidate(name,points)];if(out.count>100)return fail(error,@"1ファイルの経路数は100本までです。");
     }return YES;
 }
-@interface BLDGPXReader : NSObject <NSXMLParserDelegate>
-@property(nonatomic,strong) NSMutableArray *routes;
-@property(nonatomic,strong) NSMutableArray *group;
-@property(nonatomic,strong) NSMutableArray<NSString *> *stack;
-@property(nonatomic,copy) NSString *trackName;
-@property(nonatomic,copy) NSString *groupName;
-@property(nonatomic,strong) NSMutableString *nameBuffer;
-@property(nonatomic,strong) NSError *failure;
-@end
-@implementation BLDGPXReader
-- (instancetype)init { if((self=[super init])){_routes=[NSMutableArray array];_stack=[NSMutableArray array];_trackName=@"";_groupName=@"";}return self; }
-- (void)parser:(NSXMLParser *)parser didStartElement:(NSString *)element namespaceURI:(NSString *)uri qualifiedName:(NSString *)qualified attributes:(NSDictionary<NSString *,NSString *> *)attrs {
-    (void)uri;(void)qualified;NSString *tag=[element componentsSeparatedByString:@":"].lastObject;NSString *parent=self.stack.lastObject;
-    if([tag isEqual:@"trk"])self.trackName=@"";
-    if([@[@"trkseg",@"rte",@"wpt"] containsObject:tag]){
-        if(self.group){self.failure=BLDLibraryError(@"GPXの経路構造が不正です。");[parser abortParsing];return;}
-        self.group=[NSMutableArray array];self.groupName=[tag isEqual:@"trkseg"]?self.trackName:@"";
-    }
-    if([tag isEqual:@"name"] && [@[@"trk",@"rte",@"wpt"] containsObject:parent])self.nameBuffer=[NSMutableString string];
-    if([@[@"trkpt",@"rtept",@"wpt"] containsObject:tag]){
-        double lat,lon;
-        if(!self.group || !number(attrs[@"lat"],&lat) || !number(attrs[@"lon"],&lon) || fabs(lat)>90 || fabs(lon)>180 || self.group.count>=10000){self.failure=BLDLibraryError(@"GPXの地点が不正、または10000地点を超えています。");[parser abortParsing];return;}
-        [self.group addObject:@[@(lat),@(lon)]];
-    }
-    [self.stack addObject:tag];
-}
-- (void)parser:(NSXMLParser *)parser foundCharacters:(NSString *)string { (void)parser;if(self.nameBuffer && self.nameBuffer.length<200)[self.nameBuffer appendString:string]; }
-- (void)parser:(NSXMLParser *)parser didEndElement:(NSString *)element namespaceURI:(NSString *)uri qualifiedName:(NSString *)qualified {
-    (void)uri;(void)qualified;NSString *tag=[element componentsSeparatedByString:@":"].lastObject;
-    if([tag isEqual:@"name"] && self.nameBuffer){NSString *n=[self.nameBuffer stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];if(self.group)self.groupName=n;else self.trackName=n;self.nameBuffer=nil;}
-    if([@[@"trkseg",@"rte",@"wpt"] containsObject:tag]){
-        if(self.group.count)[self.routes addObject:candidate(self.groupName,self.group)];self.group=nil;
-        if(self.routes.count>100){self.failure=BLDLibraryError(@"1ファイルの経路数は100本までです。");[parser abortParsing];}
-    }
-    if(self.stack.count)[self.stack removeLastObject];
-}
-@end
 NSArray<NSDictionary *> *BLDImportCandidates(NSData *data,NSString *extension,NSError **error) {
     if(!data.length || data.length>BLDImportLimit){fail(error,@"ファイルは空ではない2MB以下のものを選んでください。");return nil;}
     NSString *text=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
@@ -116,8 +80,7 @@ NSArray<NSDictionary *> *BLDImportCandidates(NSData *data,NSString *extension,NS
     NSMutableArray *out=[NSMutableArray array];
     if([extension.lowercaseString isEqual:@"gpx"] || [extension.lowercaseString isEqual:@"xml"] || [trim hasPrefix:@"<"]){
         if([text rangeOfString:@"<!DOCTYPE" options:NSCaseInsensitiveSearch].location!=NSNotFound){fail(error,@"DTDを含むXMLは読み込みません。");return nil;}
-        BLDGPXReader *reader=[BLDGPXReader new];NSXMLParser *parser=[[NSXMLParser alloc] initWithData:data];parser.delegate=reader;parser.shouldResolveExternalEntities=NO;parser.shouldProcessNamespaces=YES;
-        if(![parser parse] || reader.failure){if(error)*error=reader.failure?:BLDLibraryError(@"GPX/XMLを読み取れません。");return nil;}[out addObjectsFromArray:reader.routes];
+        return BLDImportGPX(data,error);
     }else if([trim hasPrefix:@"{"] || [extension.lowercaseString isEqual:@"geojson"] || [extension.lowercaseString isEqual:@"json"]){
         id root=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];if(![root isKindOfClass:NSDictionary.class]){fail(error,@"GeoJSONの形式を確認してください。");return nil;}
         NSArray *features=[root[@"type"] isEqual:@"FeatureCollection"]?root[@"features"]:@[root];
@@ -163,11 +126,13 @@ NSData *BLDReadImportURL(NSURL *url,NSError **error) {
                 NSDictionary *draft=root[@"draft"];
                 for(NSString *key in @[@"coordinates",@"speed",@"accuracy"]){id value=draft[key];if(value && (![value isKindOfClass:NSString.class] || [value length]>([key isEqual:@"coordinates"]?262144:64)))valid=NO;}
                 if(draft[@"background"] && ![draft[@"background"] isKindOfClass:NSNumber.class])valid=NO;
+                if(draft[@"timedEnabled"] && ![draft[@"timedEnabled"] isKindOfClass:NSNumber.class])valid=NO;
+                if(draft[@"timeline"] && !BLDValidateTimeline(BLDParseCoordinates(draft[@"coordinates"],10000,NULL),draft[@"timeline"],NULL))valid=NO;
             }
             for(NSString *kind in @[@"routes",@"places",@"history"]){
                 id rows=valid?root[kind]:nil;if(![rows isKindOfClass:NSArray.class] || [rows count]>1000){valid=NO;break;}
                 for(id row in rows){
-                    if(![row isKindOfClass:NSDictionary.class] || ![row[@"id"] isKindOfClass:NSString.class] || ![row[@"name"] isKindOfClass:NSString.class] || ![row[@"coordinates"] isKindOfClass:NSString.class] || ![row[@"speed"] isKindOfClass:NSNumber.class] || ![row[@"accuracy"] isKindOfClass:NSNumber.class] || ![row[@"createdAt"] isKindOfClass:NSNumber.class] || !BLDParseCoordinates(row[@"coordinates"],256,NULL) || !isfinite([row[@"speed"] doubleValue]) || [row[@"speed"] doubleValue]<0 || !isfinite([row[@"accuracy"] doubleValue]) || [row[@"accuracy"] doubleValue]<=0){valid=NO;break;}
+                    if(![row isKindOfClass:NSDictionary.class] || ![row[@"id"] isKindOfClass:NSString.class] || ![row[@"name"] isKindOfClass:NSString.class] || ![row[@"coordinates"] isKindOfClass:NSString.class] || ![row[@"speed"] isKindOfClass:NSNumber.class] || ![row[@"accuracy"] isKindOfClass:NSNumber.class] || ![row[@"createdAt"] isKindOfClass:NSNumber.class] || !BLDParseCoordinates(row[@"coordinates"],row[@"timeline"]?10000:256,NULL) || (row[@"timeline"] && !BLDValidateTimeline(BLDParseCoordinates(row[@"coordinates"],10000,NULL),row[@"timeline"],NULL)) || !isfinite([row[@"speed"] doubleValue]) || [row[@"speed"] doubleValue]<0 || !isfinite([row[@"accuracy"] doubleValue]) || [row[@"accuracy"] doubleValue]<=0){valid=NO;break;}
                 }
             }
             if(valid)_state=root;else _loadError=error?:BLDLibraryError(@"保存データを読み取れません。元ファイルは変更していません。");
@@ -190,15 +155,22 @@ NSData *BLDReadImportURL(NSURL *url,NSError **error) {
     NSMutableDictionary *clean=[NSMutableDictionary dictionary];
     for(NSString *key in @[@"coordinates",@"speed",@"accuracy"]){id value=draft[key];if(![value isKindOfClass:NSString.class] || [value length]>([key isEqual:@"coordinates"]?262144:64))return fail(error,@"入力の保存サイズを確認してください。");clean[key]=value;}
     clean[@"background"]=[draft[@"background"] isKindOfClass:NSNumber.class]?@([draft[@"background"] boolValue]):@YES;
+    if(draft[@"timeline"]){NSArray *points=BLDParseCoordinates(clean[@"coordinates"],10000,error);if(!BLDValidateTimeline(points,draft[@"timeline"],error))return NO;clean[@"timeline"]=draft[@"timeline"];}
+    if(draft[@"timedEnabled"])clean[@"timedEnabled"]=@([draft[@"timedEnabled"] boolValue]);
     @synchronized(self){NSMutableDictionary *next=[self.state mutableCopy];next[@"draft"]=clean;return [self commit:next error:error];}
 }
 - (BOOL)addTo:(NSString *)collection name:(NSString *)name points:(NSArray *)points speed:(double)speed accuracy:(double)accuracy error:(NSError **)error {
+    return [self addTo:collection name:name points:points timeline:nil speed:speed accuracy:accuracy error:error];
+}
+- (BOOL)addTo:(NSString *)collection name:(NSString *)name points:(NSArray *)points timeline:(NSDictionary *)timeline speed:(double)speed accuracy:(double)accuracy error:(NSError **)error {
     if(![@[@"routes",@"places",@"history"] containsObject:collection])return fail(error,@"保存先の種類が不正です。");
     name=[name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if(!name.length || name.length>80 || points.count==0 || points.count>256 || !isfinite(speed) || speed<0 || !isfinite(accuracy) || accuracy<=0)return fail(error,@"名前は1〜80文字、経路は1〜256地点で保存してください。");
+    if(!name.length || name.length>80 || points.count==0 || points.count>(timeline?10000:256) || !isfinite(speed) || speed<0 || !isfinite(accuracy) || accuracy<=0)return fail(error,@"名前は1〜80文字、手動経路256地点・時刻付き経路10000地点までです。");
     if([collection isEqual:@"places"] && points.count!=1)return fail(error,@"地点保存は1地点を指定してください。");
     for(id pair in points)if(!validPair(pair))return fail(error,@"保存する緯度・経度を確認してください。");
-    NSDictionary *item=@{@"id":NSUUID.UUID.UUIDString,@"name":name,@"coordinates":BLDCoordinateText(points),@"speed":@(speed),@"accuracy":@(accuracy),@"createdAt":@(NSDate.date.timeIntervalSince1970)};
+    if(timeline && !BLDValidateTimeline(points,timeline,error))return NO;
+    NSMutableDictionary *item=[@{@"id":NSUUID.UUID.UUIDString,@"name":name,@"coordinates":BLDCoordinateText(points),@"speed":@(speed),@"accuracy":@(accuracy),@"createdAt":@(NSDate.date.timeIntervalSince1970)} mutableCopy];
+    if(timeline)item[@"timeline"]=timeline;
     @synchronized(self){NSMutableArray *rows=[self.state[collection] mutableCopy];if(![collection isEqual:@"history"] && rows.count>=1000)return fail(error,@"この種類の保存件数は1000件までです。");[rows insertObject:item atIndex:0];if([collection isEqual:@"history"] && rows.count>100)[rows removeObjectsInRange:NSMakeRange(100,rows.count-100)];NSMutableDictionary *next=[self.state mutableCopy];next[collection]=rows;return [self commit:next error:error];}
 }
 - (BOOL)removeFrom:(NSString *)collection identifier:(NSString *)identifier error:(NSError **)error {

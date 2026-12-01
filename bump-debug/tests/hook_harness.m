@@ -484,6 +484,18 @@ int main(void) {
         REQUIRE(countFor(firstDelegate, callbackCountKey) == count,
                 "disabled timer generates no callbacks");
 
+        REQUIRE(BLDStartTimed(@[@[@50,@10],@[@50,@10],@[@50,@10.01]],@[@0,@2100,@2110],7,&error),"timed replay starts on installed targets");
+        deliver(firstDelegate,firstManager,originals);
+        CLLocation *held=currentLocation(firstManager);
+        REQUIRE(fabs(held.coordinate.latitude-50)<1e-8 && fabs(held.coordinate.longitude-10)<1e-8,"timed dwell holds supplied position");
+        REQUIRE(held.speed==0 && held.horizontalAccuracy==7,"timed dwell supplies zero speed and requested accuracy");
+        REQUIRE([BLDStatusText() containsString:@"GPX時刻再生："],"timed progress is exposed");
+        REQUIRE(!BLDStartTimed(@[@[@50,@10],@[@50,@11]],@[@0,@0],7,&error),"simultaneous moving positions rejected without replacing replay");
+        REQUIRE(BLDIsEnabled(),"invalid timed update preserves active replay");
+        BLDStop();NSString *frozen=BLDStatusText();pump(1.1);
+        REQUIRE([BLDStatusText() isEqual:frozen],"stopped timed progress remains frozen");
+        REQUIRE(BLDStart(@[@[@36,@140]],0,4,&error),"manual start can replace timed replay");
+        REQUIRE(![BLDStatusText() containsString:@"GPX時刻再生："],"manual restart clears timed metadata");BLDStop();
         NSDictionary *result = @{
             @"status": @"passed", @"checks": @(checks),
             @"fixture": @"NSObject manager doubles and exact-name delegate classes",

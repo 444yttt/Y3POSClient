@@ -1,5 +1,6 @@
 #import "BLDState.h"
 #import "BLDLibrary.h"
+#import "BLDReplay.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <UIKit/UIKit.h>
 #include <math.h>
@@ -39,7 +40,7 @@ static BOOL BLDCompleteAgeText(NSString *text) {
     return [text rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet]].location==NSNotFound;
 }
 static NSString *BLDScreenDiagnostics(void) {
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v4-library"];
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v5-timed-gpx"];
     [lines addObject:[NSString stringWithFormat:@"appState=%ld keyboardVisible=%d lastKeyboard=%@", (long)UIApplication.sharedApplication.applicationState, BLDKeyboardVisible, NSStringFromCGRect(BLDLastKeyboardFrame)]];
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
@@ -61,6 +62,20 @@ static NSString *BLDScreenDiagnostics(void) {
     }
     return [lines componentsJoinedByString:@"\n"];
 }
+
+@interface BLDStopsController : UITableViewController
+@property(nonatomic,strong) NSArray *stops;
+@property(nonatomic,copy) NSString *sourceStart;
+@end
+@implementation BLDStopsController
+- (void)viewDidLoad {[super viewDidLoad];self.title=@"GPXの滞在";UILabel *footer=[UILabel new];footer.numberOfLines=0;footer.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];footer.text=[NSString stringWithFormat:@"開始ボタンを押した時点が0秒です。\n元GPXの開始時刻：%@\n説明文の予定ではなく、経路本体の時刻と同一点の連続から算出します。",self.sourceStart?:@"なし"];footer.frame=CGRectMake(0,0,320,100);self.tableView.tableFooterView=footer;}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section{(void)tableView;(void)section;return (NSInteger)self.stops.count;}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
+    UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:@"stay"];if(!cell)cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"stay"];
+    NSDictionary *stay=self.stops[(NSUInteger)path.row];cell.textLabel.text=stay[@"name"];cell.textLabel.numberOfLines=2;cell.detailTextLabel.numberOfLines=2;
+    double begin=[stay[@"start"] doubleValue],duration=[stay[@"duration"] doubleValue];cell.detailTextLabel.text=[NSString stringWithFormat:@"%@〜%@ / 滞在%@\nここまで%.3fkm",BLDFormatSeconds(begin),BLDFormatSeconds(begin+duration),BLDFormatSeconds(duration),[stay[@"distanceM"] doubleValue]/1000];return cell;
+}
+@end
 
 @interface BLDLibraryController : UITableViewController
 @property(nonatomic,strong) BLDLibrary *library;
@@ -92,6 +107,7 @@ static NSString *BLDScreenDiagnostics(void) {
     NSDateFormatter *format=[NSDateFormatter new];format.dateStyle=NSDateFormatterShortStyle;format.timeStyle=NSDateFormatterShortStyle;
     NSUInteger count=[item[@"coordinates"] componentsSeparatedByString:@"\n"].count;
     cell.detailTextLabel.text=[NSString stringWithFormat:@"%@ · %lu地点 · %@m/s · 精度%@m",[format stringFromDate:[NSDate dateWithTimeIntervalSince1970:[item[@"createdAt"] doubleValue]]],(unsigned long)count,item[@"speed"],item[@"accuracy"]];
+    if(item[@"timeline"])cell.detailTextLabel.text=[cell.detailTextLabel.text stringByAppendingString:@" · GPX時刻付き"];
     cell.detailTextLabel.numberOfLines=2;cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return cell;
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
@@ -132,9 +148,15 @@ static NSString *BLDScreenDiagnostics(void) {
 @property(nonatomic,strong) UIButton *importButton;
 @property(nonatomic,copy) NSString *routeName;
 @property(nonatomic) NSUInteger draftGeneration;
+@property(nonatomic,strong) NSDictionary *initialTimeline;
+@property(nonatomic,strong) NSDictionary *timeline;
+@property(nonatomic,strong) UISegmentedControl *playbackMode;
+@property(nonatomic,strong) UILabel *routeSummary;
 - (void)loadRecord:(NSDictionary *)item;
 - (void)importURL:(NSURL *)url;
 - (void)saveRouteNamed:(NSString *)name;
+- (void)refreshRouteSummary;
+- (NSDictionary *)activeTimeline;
 - (void)refreshStatus;
 - (void)rememberFields;
 @end
@@ -233,6 +255,13 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     self.status = BLDLabel(@"", UIFontTextStyleFootnote);
     self.status.accessibilityLabel = @"位置情報注入の状態";
     [stack addArrangedSubview:self.status];
+    self.timeline=self.initialTimeline;
+    self.playbackMode=[[UISegmentedControl alloc] initWithItems:@[@"手動速度",@"GPX時刻"]];self.playbackMode.accessibilityIdentifier=@"bld.playbackMode";
+    id mode=[self.library snapshot][@"draft"][@"timedEnabled"];self.playbackMode.selectedSegmentIndex=self.timeline && (!mode || [mode boolValue])?1:0;
+    [self.playbackMode addTarget:self action:@selector(modeChanged) forControlEvents:UIControlEventValueChanged];[stack addArrangedSubview:self.playbackMode];
+    self.routeSummary=BLDLabel(@"",UIFontTextStyleFootnote);self.routeSummary.accessibilityIdentifier=@"bld.routeSummary";[stack addArrangedSubview:self.routeSummary];
+    UIButton *stays=[UIButton buttonWithType:UIButtonTypeSystem];[stays setTitle:@"GPXの滞在一覧" forState:UIControlStateNormal];stays.accessibilityIdentifier=@"bld.showStays";[stays addTarget:self action:@selector(showStays) forControlEvents:UIControlEventTouchUpInside];[stays.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;[stack addArrangedSubview:stays];
+
     UIStackView *backgroundRow=[[UIStackView alloc] init];backgroundRow.axis=UILayoutConstraintAxisHorizontal;backgroundRow.alignment=UIStackViewAlignmentCenter;backgroundRow.spacing=12;
     [backgroundRow addArrangedSubview:BLDLabel(@"バックグラウンドで継続",UIFontTextStyleBody)];
     self.backgroundSwitch=[[UISwitch alloc] init];self.backgroundSwitch.accessibilityIdentifier=@"bld.backgroundEnabled";
@@ -254,7 +283,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     [stack addArrangedSubview:self.libraryNotice];
     if(self.library.loadError)self.libraryNotice.text=self.library.loadError.localizedDescription;
     [stack addArrangedSubview:BLDLabel(@"テスト座標（緯度, 経度）", UIFontTextStyleHeadline)];
-    [stack addArrangedSubview:BLDLabel(@"1行なら固定位置。複数行なら、その順に移動します（最大256地点）。開始するまで位置情報は置き換わりません。", UIFontTextStyleFootnote)];
+    [stack addArrangedSubview:BLDLabel(@"手動入力は最大256地点。全地点に時刻のあるGPXは10000地点まで、記録された移動・滞在時間を保って再生します。開始するまで位置情報は置き換わりません。", UIFontTextStyleFootnote)];
 
     self.coordinates = [[UITextView alloc] init];
     self.coordinates.text = self.initialCoordinates;
@@ -327,6 +356,31 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     [self refreshStatus];
 }
 
+- (NSDictionary *)activeTimeline {
+    if(!self.timeline)return nil;
+    NSArray *points=BLDParseCoordinates(self.coordinates.text,10000,NULL);
+    if(!BLDValidateTimeline(points,self.timeline,NULL))return nil;
+    // Saved times are tied to these exact coordinates. Editing invalidates them.
+    if(![self.coordinates.text isEqualToString:self.timeline[@"coordinateText"]])return nil;
+    return self.timeline;
+}
+- (void)refreshRouteSummary {
+    self.speed.enabled=self.playbackMode.selectedSegmentIndex==0;
+    NSDictionary *timeline=[self activeTimeline];NSArray *points=BLDParseCoordinates(self.coordinates.text,timeline?10000:256,NULL);
+    if(!points){self.routeSummary.text=@"座標を入力するかGPXを読み込んでください。";return;}
+    NSDictionary *details=BLDRouteDetails(points,timeline);double distance=[details[@"distanceM"] doubleValue];
+    self.routeSummary.text=(timeline && self.playbackMode.selectedSegmentIndex==1)?[NSString stringWithFormat:@"距離 %.3fkm / 所要 %@ / 滞在 %@（%luか所）\nGPX時刻モードでは入力速度を使わず、開始からの記録間隔を再現します。",distance/1000,BLDFormatSeconds([details[@"duration"] doubleValue]),BLDFormatSeconds([details[@"dwell"] doubleValue]),(unsigned long)[details[@"stops"] count]]:[NSString stringWithFormat:@"距離 %.3fkm / 手動速度で移動",distance/1000];
+    self.speed.enabled=self.playbackMode.selectedSegmentIndex==0;
+}
+- (void)modeChanged {
+    if(self.playbackMode.selectedSegmentIndex==1 && ![self activeTimeline]){self.playbackMode.selectedSegmentIndex=0;[self showError:@"全地点に有効な時刻のあるGPXを読み込んでください。"];}
+    [self refreshRouteSummary];[self rememberFields];
+}
+- (void)showStays {
+    [self dismissKeyboard];
+    NSDictionary *timeline=[self activeTimeline];if(!timeline){[self showError:@"時刻付きGPXを読み込むと滞在一覧を表示します。"];return;}
+    NSArray *points=BLDParseCoordinates(self.coordinates.text,10000,NULL);BLDStopsController *list=[[BLDStopsController alloc] initWithStyle:UITableViewStyleInsetGrouped];list.stops=BLDRouteDetails(points,timeline)[@"stops"];list.sourceStart=timeline[@"sourceStart"];[self.navigationController pushViewController:list animated:YES];
+}
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
 - (NSArray<UIView *> *)inputs { return @[self.coordinates,self.speed,self.accuracy]; }
 - (NSInteger)activeInputIndex {
@@ -384,17 +438,19 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     if(!self.coordinates)return;
     if (self.saveFields) self.saveFields(self.coordinates.text ?: @"", self.speed.text ?: @"", self.accuracy.text ?: @"");
     NSError *error=nil;
-    if(![self.library saveDraft:@{@"coordinates":self.coordinates.text?:@"",@"speed":self.speed.text?:@"",@"accuracy":self.accuracy.text?:@"",@"background":@(self.backgroundSwitch.on)} error:&error])self.libraryNotice.text=[@"入力を保存できません：" stringByAppendingString:error.localizedDescription];
+    NSMutableDictionary *draft=[@{@"coordinates":self.coordinates.text?:@"",@"speed":self.speed.text?:@"",@"accuracy":self.accuracy.text?:@"",@"background":@(self.backgroundSwitch.on),@"timedEnabled":@(self.playbackMode.selectedSegmentIndex==1)} mutableCopy];if([self activeTimeline])draft[@"timeline"]=[self activeTimeline];
+    if(![self.library saveDraft:draft error:&error])self.libraryNotice.text=[@"入力を保存できません：" stringByAppendingString:error.localizedDescription];
 }
 - (void)draftChanged {
     NSUInteger generation=++self.draftGeneration;
     __weak BLDFormController *weakSelf=self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.6*NSEC_PER_SEC)),dispatch_get_main_queue(),^{if(weakSelf && weakSelf.draftGeneration==generation)[weakSelf rememberFields];});
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.6*NSEC_PER_SEC)),dispatch_get_main_queue(),^{if(weakSelf && weakSelf.draftGeneration==generation){[weakSelf refreshRouteSummary];[weakSelf rememberFields];}});
 }
-- (void)textViewDidChange:(UITextView *)textView { (void)textView;[self draftChanged]; }
+- (void)textViewDidChange:(UITextView *)textView { (void)textView;self.timeline=nil;self.playbackMode.selectedSegmentIndex=0;[self refreshRouteSummary];[self draftChanged]; }
 - (void)backgroundChanged { BLDSetBackgroundEnabled(self.backgroundSwitch.on);[self rememberFields];[self refreshStatus]; }
 - (BOOL)readNumbersSpeed:(double *)speed accuracy:(double *)accuracy {
-    if(!BLDParseNumber(self.speed.text,speed) || *speed<0 || !BLDParseNumber(self.accuracy.text,accuracy) || *accuracy<=0){[self showError:@"速度は0以上、精度は0より大きい数値で指定してください。"];return NO;}return YES;
+    if(self.playbackMode.selectedSegmentIndex==1)*speed=0;
+    if((self.playbackMode.selectedSegmentIndex==0 && (!BLDParseNumber(self.speed.text,speed) || *speed<0)) || !BLDParseNumber(self.accuracy.text,accuracy) || *accuracy<=0){[self showError:@"速度は0以上、精度は0より大きい数値で指定してください。"];return NO;}return YES;
 }
 - (NSString *)defaultName:(NSString *)prefix {
     NSDateFormatter *format=[NSDateFormatter new];format.dateFormat=@"yyyy/MM/dd HH:mm";return [NSString stringWithFormat:@"%@ %@",prefix,[format stringFromDate:NSDate.date]];
@@ -411,19 +467,20 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     [self askName:@"経路" completion:^(NSString *name){[self saveRouteNamed:name];}];
 }
 - (void)saveRouteNamed:(NSString *)name {
-    NSError *error=nil;NSArray *points=BLDParseCoordinates(self.coordinates.text,256,&error);double speed,accuracy;
+    NSError *error=nil;NSArray *points=BLDParseCoordinates(self.coordinates.text,[self activeTimeline]?10000:256,&error);double speed,accuracy;
     if(!points){[self showError:error.localizedDescription];return;}if(![self readNumbersSpeed:&speed accuracy:&accuracy])return;
-    if(![self.library addTo:@"routes" name:name points:points speed:speed accuracy:accuracy error:&error]){[self showError:error.localizedDescription];return;}
+    if(![self.library addTo:@"routes" name:name points:points timeline:[self activeTimeline] speed:speed accuracy:accuracy error:&error]){[self showError:error.localizedDescription];return;}
     self.routeName=name;self.libraryNotice.text=@"経路を端末内に保存しました。";[self rememberFields];
 }
 - (void)savePlace {
-    NSError *error=nil;NSArray *points=BLDParseCoordinates(self.coordinates.text,256,&error);double speed,accuracy;
+    NSError *error=nil;NSArray *points=BLDParseCoordinates(self.coordinates.text,[self activeTimeline]?10000:256,&error);double speed,accuracy;
     if(!points){[self showError:error.localizedDescription];return;}if(![self readNumbersSpeed:&speed accuracy:&accuracy])return;
     NSArray *place=@[points.firstObject];
     [self askName:@"地点" completion:^(NSString *name){NSError *saveError=nil;if(![self.library addTo:@"places" name:name points:place speed:0 accuracy:accuracy error:&saveError]){[self showError:saveError.localizedDescription];return;}self.libraryNotice.text=@"入力の先頭地点を保存しました。";}];
 }
 - (void)loadRecord:(NSDictionary *)item {
     self.coordinates.text=item[@"coordinates"];self.speed.text=[item[@"speed"] stringValue];self.accuracy.text=[item[@"accuracy"] stringValue];self.routeName=item[@"name"];
+    self.timeline=item[@"timeline"];self.playbackMode.selectedSegmentIndex=self.timeline?1:0;[self refreshRouteSummary];
     self.libraryNotice.text=@"入力欄に読み込みました。「開始・更新」で適用します。";[self rememberFields];
 }
 - (void)openLibrary {
@@ -436,8 +493,10 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     picker.delegate=self;picker.allowsMultipleSelection=NO;[self presentViewController:picker animated:YES completion:nil];
 }
 - (void)applyImport:(NSDictionary *)item sourceName:(NSString *)sourceName {
-    NSArray *points=item[@"points"];if(points.count>256){self.libraryNotice.text=@"地点数の上限のため読込を中止しました。入力は保持しています。";[self showError:[NSString stringWithFormat:@"この経路は%lu地点あります。上限256地点のため入力は変更していません。圧縮版または分割したファイルを選んでください。",(unsigned long)points.count]];return;}
-    self.coordinates.text=BLDCoordinateText(points);self.routeName=sourceName.length?sourceName:item[@"name"];self.libraryNotice.text=[NSString stringWithFormat:@"%lu地点を入力欄へ読み込みました。開始前に確認してください。",(unsigned long)points.count];[self rememberFields];
+    NSArray *points=item[@"points"];if(points.count>(item[@"timeline"]?10000:256)){self.libraryNotice.text=@"地点数の上限のため読込を中止しました。入力は保持しています。";[self showError:[NSString stringWithFormat:@"この経路は%lu地点あります。上限256地点のため入力は変更していません。圧縮版または分割したファイルを選んでください。",(unsigned long)points.count]];return;}
+    self.coordinates.text=BLDCoordinateText(points);
+    if(item[@"timeline"]){NSMutableDictionary *timeline=[item[@"timeline"] mutableCopy];timeline[@"coordinateText"]=self.coordinates.text;self.timeline=timeline;}else self.timeline=nil;
+    self.playbackMode.selectedSegmentIndex=self.timeline?1:0;[self refreshRouteSummary];self.routeName=sourceName.length?sourceName:item[@"name"];self.libraryNotice.text=[NSString stringWithFormat:@"%lu地点を入力欄へ読み込みました。開始前に確認してください。",(unsigned long)points.count];[self rememberFields];
 }
 - (void)importURL:(NSURL *)url {
     self.importButton.enabled=NO;self.libraryNotice.text=@"ファイルを読み込んでいます…";
@@ -480,10 +539,12 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
 - (void)start {
     [self dismissKeyboard];
     NSError *parseError=nil;
-    NSArray<NSArray<NSNumber *> *> *points=BLDParseCoordinates(self.coordinates.text,256,&parseError);
+    NSDictionary *timeline=self.playbackMode.selectedSegmentIndex==1?[self activeTimeline]:nil;
+    if(self.playbackMode.selectedSegmentIndex==1 && !timeline){[self showError:@"座標が編集されたためGPX時刻を使えません。GPXを再読込してください。"];return;}
+    NSArray<NSArray<NSNumber *> *> *points=BLDParseCoordinates(self.coordinates.text,timeline?10000:256,&parseError);
     if(!points){[self showError:parseError.localizedDescription];return;}
-    double speed, accuracy;
-    if (!BLDParseNumber(self.speed.text, &speed) || speed < 0) {
+    double speed=0, accuracy;
+    if (!timeline && (!BLDParseNumber(self.speed.text, &speed) || speed < 0)) {
         [self showError:@"移動速度は0以上の有限の数で入力してください。"];
         return;
     }
@@ -493,12 +554,12 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     }
     NSError *error = nil;
     BLDSetBackgroundEnabled(self.backgroundSwitch.on);
-    if (!BLDStart(points, speed, accuracy, &error)) {
+    if (!(timeline?BLDStartTimed(points,timeline[@"offsets"],accuracy,&error):BLDStart(points, speed, accuracy, &error))) {
         [self showError:error.localizedDescription ?: @"位置情報の注入を開始できませんでした。"];
         return;
     }
     NSError *historyError=nil;
-    if(![self.library addTo:@"history" name:self.routeName?:[self defaultName:@"開始"] points:points speed:speed accuracy:accuracy error:&historyError])self.libraryNotice.text=[@"開始しましたが履歴保存に失敗しました：" stringByAppendingString:historyError.localizedDescription];
+    if(![self.library addTo:@"history" name:self.routeName?:[self defaultName:@"開始"] points:points timeline:timeline speed:speed accuracy:accuracy error:&historyError])self.libraryNotice.text=[@"開始しましたが履歴保存に失敗しました：" stringByAppendingString:historyError.localizedDescription];
     [self.view endEditing:YES];
     [self rememberFields];
     [self refreshStatus];
@@ -511,12 +572,14 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
 }
 
 - (void)refreshStatus {
+    if(self.coordinates && self.routeSummary)[self refreshRouteSummary];
     if (!self.isViewLoaded) return;
     BOOL active = BLDIsEnabled();
     NSString *fullStatus = BLDStatusText();
     NSArray<NSString *> *lines = [fullStatus componentsSeparatedByString:@"\n"];
     self.status.text = lines.count >= 3 ? [@[lines[0],lines[2]] componentsJoinedByString:@"\n"] : fullStatus;
     self.screenStatus.text = [NSString stringWithFormat:@"%@\n%@",fullStatus,BLDScreenDiagnostics()];
+    for(NSString *line in lines)if([line hasPrefix:@"GPX時刻再生："] || [line hasPrefix:@"移動距離："])self.status.text=[self.status.text stringByAppendingFormat:@"\n%@",line];
     self.status.accessibilityValue = self.status.text;
     self.status.textColor = active ? UIColor.systemOrangeColor : UIColor.secondaryLabelColor;
     self.startButton.accessibilityValue = active ? @"注入中。押すと経路を最初から開始します" : @"停止中";
@@ -756,6 +819,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     form.initialCoordinates = self.coordinatesText;
     form.initialSpeed = self.speedText;
     form.initialAccuracy = self.accuracyText;
+    form.initialTimeline = [BLDLibrary.sharedLibrary snapshot][@"draft"][@"timeline"];
     __weak BLDOverlayController *weakSelf = self;
     form.finish = ^{ [weakSelf closeAnimated:YES]; };
     form.saveFields = ^(NSString *coordinates, NSString *speed, NSString *accuracy) {

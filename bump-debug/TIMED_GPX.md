@@ -1,0 +1,10 @@
+Timed GPX replay
+===============
+
+GPX tracks and routes with a valid ISO8601 time on every point select recorded-time playback automatically. Import retains up to 10,000 points, including repeated coordinates. Start makes the first point elapsed zero; wall-clock dates from the file do not postpone playback. Between points, great-circle interpolation uses the recorded interval and derives speed from distance/time. Repeated positions stay at speed zero until their next timestamp; completed routes hold the final point. Stop freezes displayed elapsed/distance progress. Restart starts from zero.
+
+The form displays geometric distance, total duration and total dwell duration. The dwell list shows matching waypoint names, relative arrival/departure times, duration and cumulative distance. Only consecutive identical positions constitute explicit dwell; freeform descriptions are informational and cannot extend a track past its recorded end. Waypoints alongside tracks supply metadata, not extra replay choices. Partial, invalid, decreasing, or same-time moving timestamps reject the import without replacing the current input. Identical same-time duplicate positions may collapse.
+
+Drafts, named routes and start history preserve all relative timestamps. Editing coordinate text invalidates attached timing. Untimed/manual routes retain the existing 256-point limit; speed controls apply to manual playback. Switching to recorded time requires a valid imported timeline. Existing background policy and native callback timestamp handling are unchanged. Per-file import and library storage retain their existing 2MB limits; a full library reports a save error without overwriting prior data.
+
+Validation uses a synthetic 1024-point six-hour GPX: ten 35-minute stops and one partial final stop. It checks parser errors, distance, dwell, persistent metadata, C samples, native callback substitution and UIKit controls. It does not execute the modified Bump binary on an iPhone or prove that Bump's server accepts a visit, distance or scratch update.

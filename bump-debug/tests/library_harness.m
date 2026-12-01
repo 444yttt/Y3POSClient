@@ -1,9 +1,12 @@
 #import <Foundation/Foundation.h>
 #import "../BLDLibrary.h"
+#import "../BLDReplay.h"
+#include <math.h>
 static NSUInteger checks;
 #define REQUIRE(v,m) do{checks++;if(!(v)){fprintf(stderr,"Library check failed: %s\n",m);exit(1);}}while(0)
 static NSData *bytes(NSString *text){return [text dataUsingEncoding:NSUTF8StringEncoding];}
-int main(void){@autoreleasepool{
+int main(int argc,char **argv){@autoreleasepool{
+    REQUIRE(argc==2,"synthetic fixture path provided");
     NSError *error=nil;NSArray *points=BLDParseCoordinates(@"\ufeff35.1,139.2\r\n\n-10 20\n",256,&error);
     REQUIRE(points.count==2 && !error,"BOM whitespace and CRLF parsing");
     REQUIRE([points[1][0] doubleValue]==-10,"negative latitude preserved");
@@ -67,6 +70,32 @@ int main(void){@autoreleasepool{
     REQUIRE([[cannotWrite snapshot][@"draft"] count]==0,"failed write does not mutate in-memory state");
     NSURL *txt=[dir URLByAppendingPathComponent:@"input.txt"];[bytes(@"35,139") writeToURL:txt atomically:YES];REQUIRE([BLDReadImportURL(txt,&error) isEqual:bytes(@"35,139")],"bounded file reader retains exact input");
     REQUIRE(!BLDReadImportURL([NSURL URLWithString:@"https://example.invalid/file"],&error),"file reader never fetches network URLs");
+    NSArray *timed=BLDImportCandidates([NSData dataWithContentsOfFile:@(argv[1])],@"gpx",&error);
+    REQUIRE(timed.count==1,"waypoint metadata does not create extra route choices");
+    NSDictionary *item=timed[0],*timeline=item[@"timeline"],*details=item[@"details"];NSArray *timedPoints=item[@"points"];
+    REQUIRE(timedPoints.count==1024 && [timeline[@"offsets"] count]==1024,"all1024 timed points retained");
+    REQUIRE(fabs([details[@"duration"] doubleValue]-21600)<.002,"six hour duration retained");
+    REQUIRE([details[@"stops"] count]==11,"all stationary runs detected");
+    for(NSUInteger i=0;i<10;i++)REQUIRE(fabs([details[@"stops"][i][@"duration"] doubleValue]-2100)<.002,"35 minute dwells retained");
+    REQUIRE(fabs([details[@"stops"][10][@"duration"] doubleValue]-504.273)<.002,"final partial dwell follows recorded time instead of description");
+    REQUIRE([details[@"stops"][0][@"name"] isEqual:@"Fixture stop 1"],"waypoint name matched to stationary run");
+    REQUIRE([details[@"distanceM"] doubleValue]>714 && [details[@"distanceM"] doubleValue]<716,"distance derives from geometry and stationary repeats add zero");
+    REQUIRE([BLDFormatSeconds(2100) isEqual:@"00:35:00"],"dwell presentation");
+    REQUIRE([store addTo:@"routes" name:@"Timed fixture" points:timedPoints timeline:timeline speed:0 accuracy:5 error:&error],"timed1024point route saves beyond manual limit");
+    REQUIRE([store addTo:@"history" name:@"Timed fixture" points:timedPoints timeline:timeline speed:0 accuracy:5 error:&error],"history retains timing");
+    NSMutableDictionary *td=[draft mutableCopy];td[@"coordinates"]=BLDCoordinateText(timedPoints);td[@"timeline"]=timeline;td[@"timedEnabled"]=@YES;
+    REQUIRE([store saveDraft:td error:&error],"timed draft persists");
+    BLDLibrary *timedReopen=[[BLDLibrary alloc] initWithURL:file];NSDictionary *ts=[timedReopen snapshot];
+    REQUIRE(!timedReopen.loadError && [ts[@"draft"][@"timeline"] isEqual:timeline],"timed draft survives process restart");
+    REQUIRE([ts[@"routes"][0][@"timeline"] isEqual:timeline] && [ts[@"history"][0][@"timeline"] isEqual:timeline],"route and history timing survive process restart");
+    NSMutableDictionary *invalidTime=[timeline mutableCopy];invalidTime[@"offsets"]=@[@0];
+    REQUIRE(![store addTo:@"routes" name:@"Invalid" points:timedPoints timeline:invalidTime speed:0 accuracy:5 error:&error],"mismatched timing never enters saved routes");
+    NSString *head=@"<gpx><trk><trkseg><trkpt lat='50' lon='10'><time>2030-01-01T00:00:00Z</time></trkpt>";
+    for(NSString *end in @[@"<trkpt lat='50' lon='11'/>",@"<trkpt lat='50' lon='11'><time>2029-12-31T23:59:00Z</time></trkpt>",@"<trkpt lat='50' lon='11'><time>2030-01-01T00:00:00Z</time></trkpt>",@"<trkpt lat='50' lon='11'><time>invalid</time></trkpt>"]){
+        REQUIRE(!BLDImportCandidates(bytes([head stringByAppendingFormat:@"%@</trkseg></trk></gpx>",end]),@"gpx",&error),"partial reversed simultaneous moving or invalid timestamps fail explicitly");
+    }
+    NSString *same=[head stringByAppendingString:@"<trkpt lat='50' lon='10'><time>2030-01-01T00:00:00Z</time></trkpt></trkseg></trk></gpx>"];
+    REQUIRE([BLDImportCandidates(bytes(same),@"gpx",&error)[0][@"points"] count]==1,"only same-time identical-coordinate duplicates collapse");
     [NSFileManager.defaultManager removeItemAtURL:dir error:NULL];
     NSData *result=[NSJSONSerialization dataWithJSONObject:@{@"status":@"passed",@"checks":@(checks),@"real_location_api_calls":@0,@"app_binary_executed":@NO} options:NSJSONWritingPrettyPrinted error:NULL];
     fwrite(result.bytes,1,result.length,stdout);fputc('\n',stdout);return 0;
