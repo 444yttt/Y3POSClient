@@ -154,11 +154,14 @@ static void libraryChecks(UIViewController *form,dispatch_block_t completion) {
                 UIAlertController *name=(UIAlertController *)form.presentedViewController;
                 check([name isKindOfClass:UIAlertController.class] && name.textFields.count==1 && [name.title isEqual:@"地点"],@"save-place control requests a name");
                 [name dismissViewControllerAnimated:NO completion:^{
-                    after(0.3,^{
+                    waitFor(^BOOL{return form.presentedViewController==nil && form.transitionCoordinator==nil && form.navigationController.transitionCoordinator==nil && !form.isBeingDismissed && !form.isBeingPresented;},200,^{
                     UIButton *import=(UIButton *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqualToString:@"bld.importFile"];});
                     check(import && import.enabled && form.view.window!=nil,@"import control is attached after naming alert closes");
                     [import sendActionsForControlEvents:UIControlEventTouchUpInside];
-                    after(2.0,^{
+                    waitFor(^BOOL{
+                        UIViewController *shown=form.presentedViewController?:form.navigationController.presentedViewController;
+                        return [shown isKindOfClass:UIDocumentPickerViewController.class] && !shown.isBeingPresented && shown.transitionCoordinator==nil && shown.view.window!=nil;
+                    },200,^{
                         UIViewController *picker=form.presentedViewController?:form.navigationController.presentedViewController;
                         check([picker isKindOfClass:UIDocumentPickerViewController.class],[NSString stringWithFormat:@"file import opens system picker; actual=%@ nav=%@",NSStringFromClass(form.presentedViewController.class),NSStringFromClass(form.navigationController.presentedViewController.class)]);
                         [picker dismissViewControllerAnimated:NO completion:^{

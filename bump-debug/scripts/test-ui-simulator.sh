@@ -53,7 +53,7 @@ xcrun simctl bootstatus "$device_id" -b
 xcrun simctl install "$device_id" "$app"
 xcrun simctl launch "$device_id" com.ayato.bumpdebug.uitests
 container="$(xcrun simctl get_app_container "$device_id" com.ayato.bumpdebug.uitests data)"
-for i in $(seq 1 60); do
+for i in $(seq 1 120); do
   if [[ -f "$container/Documents/ui-tests.json" ]]; then break; fi
   sleep 1
 done
