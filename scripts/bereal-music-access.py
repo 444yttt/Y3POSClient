@@ -14,6 +14,11 @@ REPOSITORY = '444yttt/Y3POSClient'
 REF = 'refs/heads/codex/bereal-music-access-20261202'
 ORIGIN = 'https://api.appstoreconnect.apple.com'
 OUTPUT = Path('bereal-music-public/music-access.json')
+SAFE_HELPER_CODES = frozenset((
+    'FORBIDDEN_ERROR', 'NOT_AUTHORIZED', 'UNAUTHORIZED_ERROR', 'ENTITY_ERROR',
+    'ENTITY_NOT_FOUND', 'PARAMETER_ERROR', 'STATE_ERROR', 'UNEXPECTED_ERROR',
+    'RATE_LIMIT_EXCEEDED', 'CONFLICT_ERROR', 'ENTITY_ERROR.ATTRIBUTE.INVALID',
+    'ENTITY_ERROR.RELATIONSHIP.INVALID'))
 
 
 class ScopedReadOnlyAPI:
@@ -48,7 +53,14 @@ class ScopedReadOnlyAPI:
         return self.delegate.request('GET', path)
 
     def collection(self, path, filters=None):
-        next_url = path + '?' + urllib.parse.urlencode({'limit': '200', **(filters or {})})
+        if path == self.capability_path:
+            if filters:
+                raise RuntimeError('Unapproved capability query fields')
+            # Match Fastlane 2.241.0's default get_capabilities request after
+            # the initial GET with a generic limit=200 returned HTTP 400.
+            next_url = path
+        else:
+            next_url = path + '?' + urllib.parse.urlencode({'limit': '200', **(filters or {})})
         result, seen = [], set()
         while next_url:
             if not isinstance(next_url, str) or next_url in seen or len(seen) >= 100:
@@ -57,6 +69,8 @@ class ScopedReadOnlyAPI:
             response = self.request('GET', next_url)
             if not isinstance(response, dict) or not isinstance(response.get('data'), list):
                 raise RuntimeError('Invalid collection response')
+            if len(response['data']) > 200 or len(result) + len(response['data']) > 20000:
+                raise RuntimeError('Collection response exceeded diagnostic bounds')
             if not all(isinstance(item, dict) for item in response['data']):
                 raise RuntimeError('Invalid collection member')
             result.extend(response['data'])
@@ -65,9 +79,15 @@ class ScopedReadOnlyAPI:
 
 
 def public_failure(exc):
-    # Publish a status only; Apple errors may contain identifiers or input text.
-    match = re.search(r'\(HTTP ([1-5][0-9]{2})\)', str(exc))
-    return {'http_status': int(match.group(1)) if match else None}
+    # Publish only a status and fixed codes; errors may contain private inputs.
+    message = str(exc)
+    match = re.search(r'\(HTTP ([1-5][0-9]{2})\)', message)
+    # The existing helper already strips raw Apple descriptions and emits only
+    # its fixed error-code allowlist. Recheck that allowlist before publication.
+    suffix = message.partition('Apple error codes: ')[2]
+    codes = sorted({code for code in re.findall(r'\b[A-Z][A-Z0-9_]*(?:\.[A-Z0-9_]+)*\b', suffix)
+                    if code in SAFE_HELPER_CODES})
+    return {'http_status': int(match.group(1)) if match else None, 'apple_error_codes': codes}
 
 
 def explicit_setting_booleans(value, depth=0):

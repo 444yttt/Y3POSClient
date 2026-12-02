@@ -43,7 +43,7 @@ class MusicAccessTest(unittest.TestCase):
         self.assertEqual(len(delegate.request.call_args_list), 2)
         self.assertTrue(all(call.args[0] == 'GET' for call in delegate.request.call_args_list))
         self.assertIn('filter%5Bidentifier%5D=com.ayato.bereal493', delegate.request.call_args_list[0].args[1])
-        self.assertTrue(delegate.request.call_args_list[1].args[1].startswith('/v1/bundleIds/PRIVATE_ROOT_ID/bundleIdCapabilities?'))
+        self.assertEqual(delegate.request.call_args_list[1].args[1], '/v1/bundleIds/PRIVATE_ROOT_ID/bundleIdCapabilities')
         serialized = json.dumps(result)
         for value in ('PRIVATE_ROOT_ID', 'PRIVATE_CAP', 'PRIVATE_SETTING', 'PRIVATE_OPTION'):
             self.assertNotIn(value, serialized)
@@ -77,10 +77,34 @@ class MusicAccessTest(unittest.TestCase):
         api, delegate = self.api()
         delegate.request.side_effect = RuntimeError('Private resource PRIVATE_SECRET failed (HTTP 403). Raw account text')
         result = probe.inspect_music_access(api)
-        self.assertEqual(result['registration_failure'], {'http_status': 403})
+        self.assertEqual(result['registration_failure'], {'http_status': 403, 'apple_error_codes': []})
         serialized = json.dumps(result)
         self.assertNotIn('PRIVATE_SECRET', serialized)
         self.assertNotIn('Raw account text', serialized)
+
+    def test_capability_request_matches_fastlane_default_without_limit_query(self):
+        api, delegate = self.api()
+        probe.inspect_music_access(api)
+        method, path = delegate.request.call_args_list[1].args
+        self.assertEqual(method, 'GET')
+        self.assertEqual(path, '/v1/bundleIds/PRIVATE_ROOT_ID/bundleIdCapabilities')
+        self.assertNotIn('?', path)
+
+    def test_only_existing_helper_error_code_allowlist_is_published(self):
+        failure = probe.public_failure(RuntimeError(
+            'Private input PRIVATE_SECRET (HTTP 400). Apple error codes: '
+            'PARAMETER_ERROR, PRIVATE_SECRET, ENTITY_ERROR.ATTRIBUTE.INVALID.'))
+        self.assertEqual(failure, {'http_status': 400, 'apple_error_codes': [
+            'ENTITY_ERROR.ATTRIBUTE.INVALID', 'PARAMETER_ERROR']})
+        self.assertNotIn('PRIVATE_SECRET', json.dumps(failure))
+
+    def test_oversized_capability_page_is_rejected_without_publishing_records(self):
+        api, delegate = self.api(capabilities=[{'id': 'HIDDEN', 'attributes': {
+            'capabilityType': 'MUSIC_KIT'}}] * 201)
+        result = probe.inspect_music_access(api)
+        self.assertFalse(result['capability_read_allowed'])
+        self.assertIsNone(result['music_kit_capability_present'])
+        self.assertNotIn('HIDDEN', json.dumps(result))
 
     def test_scope_and_cross_origin_pagination_escape_fail_before_delegate(self):
         api, delegate = self.api()
