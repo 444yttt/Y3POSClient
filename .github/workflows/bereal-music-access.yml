@@ -1,4 +1,4 @@
-name: BeReal493 MusicKit read-only access
+name: BeReal493 scoped MusicKit configuration
 on:
   push:
     branches: [codex/bereal-music-access-20261202]
@@ -8,9 +8,12 @@ on:
       - 'Tests/test_bereal_music_access.py'
 permissions:
   contents: read
+concurrency:
+  group: bereal493-musickit-configuration
+  cancel-in-progress: false
 jobs:
   inspect:
-    if: ${{ github.repository == '444yttt/Y3POSClient' && github.ref == 'refs/heads/codex/bereal-music-access-20261202' }}
+    if: ${{ github.repository == '444yttt/Y3POSClient' && github.ref == 'refs/heads/codex/bereal-music-access-20261202' && !contains(github.event.head_commit.message, '[bereal-enable-musickit]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -33,6 +36,33 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: BeReal493-music-access-${{ github.sha }}
+          path: bereal-music-public/music-access.json
+          retention-days: 30
+          if-no-files-found: error
+  enable:
+    if: ${{ github.repository == '444yttt/Y3POSClient' && github.ref == 'refs/heads/codex/bereal-music-access-20261202' && contains(github.event.head_commit.message, '[bereal-enable-musickit]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Verify sole-service activation and GET-only guards
+        run: python3 -m unittest discover -s Tests -p test_bereal_music_access.py -v
+      - name: Enable only MusicKit if the existing root App ID lacks it
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: python3 scripts/bereal-music-access.py --enable-music-kit
+      - name: Save sanitized MusicKit activation evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: BeReal493-musickit-enable-${{ github.sha }}
           path: bereal-music-public/music-access.json
           retention-days: 30
           if-no-files-found: error

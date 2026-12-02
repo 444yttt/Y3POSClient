@@ -1,5 +1,6 @@
 """Scoped MusicKit diagnostics must never mutate Apple or disclose raw records."""
 import importlib.util
+import copy
 import json
 from pathlib import Path
 import unittest
@@ -126,6 +127,150 @@ class MusicAccessTest(unittest.TestCase):
                             {'GITHUB_REPOSITORY': 'private/other', 'GITHUB_REF': probe.REF}):
             with self.assertRaises(RuntimeError):
                 probe.validate_ci_scope(environment)
+
+
+def music_capability():
+    return {'type': 'bundleIdCapabilities', 'id': 'PRIVATE_MUSIC_ID',
+            'attributes': {'capabilityType': 'MUSIC_KIT', 'settings': []}}
+
+
+class MusicActivationTest(unittest.TestCase):
+    def delegate(self, initial=None, created=None, after=None):
+        delegate = Mock()
+        delegate.request.side_effect = [
+            {'data': [registration()]}, {'data': initial or []},
+            {'data': created if created is not None else music_capability()},
+            {'data': after if after is not None else [music_capability()]}]
+        return delegate
+
+    def test_missing_service_is_created_once_with_exact_root_schema_and_readback(self):
+        other = {'id': 'PRIVATE_OTHER', 'attributes': {'capabilityType': 'IN_APP_PURCHASE'}}
+        delegate = self.delegate(initial=[other], after=[other, music_capability()])
+        result = probe.enable_music_kit(delegate)
+        self.assertEqual([call.args[0] for call in delegate.request.call_args_list], ['GET', 'GET', 'POST', 'GET'])
+        post = delegate.request.call_args_list[2]
+        self.assertEqual(post.args[1], '/v1/bundleIdCapabilities')
+        self.assertEqual(post.args[2], {'data': {'type': 'bundleIdCapabilities',
+            'attributes': {'capabilityType': 'MUSIC_KIT', 'settings': []},
+            'relationships': {'bundleId': {'data': {'type': 'bundleIds', 'id': 'PRIVATE_ROOT_ID'}}}}})
+        self.assertEqual(result['activation_status'], 'created_and_verified')
+        self.assertTrue(result['configuration_readback_verified'])
+        self.assertTrue(result['apple_resources_created_or_modified'])
+        self.assertTrue(result['other_capability_record_count_unchanged'])
+        self.assertFalse(result['runtime_music_request_tested'])
+        serialized = json.dumps(result)
+        for secret in ('PRIVATE_ROOT_ID', 'PRIVATE_MUSIC_ID', 'PRIVATE_OTHER'):
+            self.assertNotIn(secret, serialized)
+
+    def test_existing_service_is_noop_with_no_post(self):
+        delegate = self.delegate(initial=[music_capability()])
+        result = probe.enable_music_kit(delegate)
+        self.assertEqual(result['activation_status'], 'already_present_no_write')
+        self.assertFalse(result['activation_attempted'])
+        self.assertFalse(result['apple_resources_created_or_modified'])
+        self.assertTrue(result['configuration_readback_verified'])
+        self.assertEqual(delegate.request.call_count, 2)
+        self.assertTrue(all(call.args[0] == 'GET' for call in delegate.request.call_args_list))
+
+    def test_failed_or_ambiguous_preflight_cannot_post(self):
+        scenarios = [[RuntimeError('Private (HTTP 403)')],
+                     [{'data': [registration(), registration()]}],
+                     [{'data': [registration()]}, RuntimeError('Private (HTTP 400)')]]
+        for responses in scenarios:
+            delegate = Mock()
+            delegate.request.side_effect = responses
+            result = probe.enable_music_kit(delegate)
+            self.assertEqual(result['activation_status'], 'preflight_failed_no_write')
+            self.assertFalse(result['activation_attempted'])
+            self.assertTrue(all(call.args[0] == 'GET' for call in delegate.request.call_args_list))
+
+    def test_duplicate_or_explicitly_disabled_existing_records_are_not_verified(self):
+        disabled = music_capability()
+        disabled['attributes']['enabled'] = False
+        for capabilities in ([disabled], [music_capability(), music_capability()]):
+            delegate = self.delegate(initial=capabilities)
+            result = probe.enable_music_kit(delegate)
+            self.assertEqual(result['activation_status'], 'present_but_not_verified_no_write')
+            self.assertFalse(result['activation_attempted'])
+            self.assertFalse(result['configuration_readback_verified'])
+            self.assertEqual(delegate.request.call_count, 2)
+
+    def test_writer_rejects_other_methods_routes_and_schemas_before_delegate(self):
+        delegate = Mock()
+        writer = probe.SingleMusicKitCreateAPI(delegate, 'PRIVATE_ROOT_ID')
+        valid = writer.body()
+        altered = []
+        for key, value in [('capabilityType', 'PUSH_NOTIFICATIONS'), ('settings', [{'enabled': True}])]:
+            body = copy.deepcopy(valid)
+            body['data']['attributes'][key] = value
+            altered.append(body)
+        foreign = copy.deepcopy(valid)
+        foreign['data']['relationships']['bundleId']['data']['id'] = 'PRIVATE_FOREIGN_ID'
+        altered.append(foreign)
+        for body in altered:
+            with self.assertRaises(RuntimeError):
+                writer.request('POST', '/v1/bundleIdCapabilities', body)
+        for method, path in [('PATCH', '/v1/bundleIdCapabilities'), ('DELETE', '/v1/bundleIdCapabilities'),
+                             ('POST', '/v1/certificates'), ('POST', 'https://evil.example/v1/bundleIdCapabilities')]:
+            with self.assertRaises(RuntimeError):
+                writer.request(method, path, valid)
+        delegate.request.assert_not_called()
+
+    def test_writer_never_retries_a_post_even_after_failure(self):
+        delegate = Mock()
+        delegate.request.side_effect = RuntimeError('private request failed (HTTP 500)')
+        writer = probe.SingleMusicKitCreateAPI(delegate, 'PRIVATE_ROOT_ID')
+        with self.assertRaises(RuntimeError):
+            writer.create_once()
+        with self.assertRaises(RuntimeError):
+            writer.create_once()
+        self.assertEqual(delegate.request.call_count, 1)
+
+    def test_post_failure_keeps_result_unconfirmed_and_stops_without_readback(self):
+        delegate = Mock()
+        delegate.request.side_effect = [{'data': [registration()]}, {'data': []},
+                                        RuntimeError('PRIVATE_DETAIL (HTTP 403). Apple error codes: FORBIDDEN_ERROR.')]
+        result = probe.enable_music_kit(delegate)
+        self.assertEqual(result['activation_status'], 'creation_failed_or_unconfirmed')
+        self.assertIsNone(result['apple_resources_created_or_modified'])
+        self.assertFalse(result['configuration_readback_verified'])
+        self.assertEqual(result['creation_failure'], {'http_status': 403, 'apple_error_codes': ['FORBIDDEN_ERROR']})
+        self.assertNotIn('PRIVATE_DETAIL', json.dumps(result))
+        self.assertEqual(delegate.request.call_count, 3)
+
+    def test_unexpected_create_response_never_claims_success(self):
+        wrong = music_capability()
+        wrong['attributes']['capabilityType'] = 'APP_GROUPS'
+        delegate = self.delegate(created=wrong)
+        result = probe.enable_music_kit(delegate)
+        self.assertEqual(result['activation_status'], 'unexpected_creation_response')
+        self.assertFalse(result['music_kit_created'])
+        self.assertFalse(result['configuration_readback_verified'])
+        self.assertIsNone(result['apple_resources_created_or_modified'])
+        self.assertEqual(delegate.request.call_count, 3)
+
+    def test_foreign_creation_relationship_is_rejected_without_leaking_identity(self):
+        wrong = music_capability()
+        wrong['relationships'] = {'bundleId': {'data': {'type': 'bundleIds', 'id': 'PRIVATE_FOREIGN_ID'}}}
+        result = probe.enable_music_kit(self.delegate(created=wrong))
+        self.assertEqual(result['activation_status'], 'unexpected_creation_response')
+        self.assertFalse(result['configuration_readback_verified'])
+        self.assertNotIn('PRIVATE_FOREIGN_ID', json.dumps(result))
+
+    def test_failed_or_missing_readback_records_creation_without_verification(self):
+        delegate = Mock()
+        delegate.request.side_effect = [{'data': [registration()]}, {'data': []},
+                                        {'data': music_capability()}, RuntimeError('Private (HTTP 500)')]
+        result = probe.enable_music_kit(delegate)
+        self.assertEqual(result['activation_status'], 'created_readback_failed')
+        self.assertTrue(result['music_kit_created'])
+        self.assertFalse(result['configuration_readback_verified'])
+        self.assertEqual(delegate.request.call_count, 4)
+        delegate = self.delegate(after=[])
+        result = probe.enable_music_kit(delegate)
+        self.assertEqual(result['activation_status'], 'created_readback_not_verified')
+        self.assertFalse(result['configuration_readback_verified'])
+        self.assertEqual(delegate.request.call_count, 4)
 
 
 if __name__ == '__main__':

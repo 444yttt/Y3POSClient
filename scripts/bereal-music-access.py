@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Inspect only the authorized BeReal App ID's MusicKit service via GET."""
+"""Inspect MusicKit; explicitly enable only that service for the owned App ID."""
+import argparse
 import datetime as dt
 import importlib.util
 import json
@@ -76,6 +77,33 @@ class ScopedReadOnlyAPI:
             result.extend(response['data'])
             next_url = response.get('links', {}).get('next')
         return result
+
+
+class SingleMusicKitCreateAPI:
+    """Allow exactly one fixed MusicKit creation for a verified registration."""
+    def __init__(self, delegate, verified_registration_id):
+        if not isinstance(verified_registration_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', verified_registration_id):
+            raise RuntimeError('Invalid scoped registration reference')
+        self.delegate = delegate
+        self.registration_id = verified_registration_id
+        self.attempted = False
+
+    def body(self):
+        return {'data': {'type': 'bundleIdCapabilities',
+                         'attributes': {'capabilityType': 'MUSIC_KIT', 'settings': []},
+                         'relationships': {'bundleId': {'data': {
+                             'type': 'bundleIds', 'id': self.registration_id}}}}}
+
+    def request(self, method, path, body=None):
+        if method != 'POST' or path != '/v1/bundleIdCapabilities' or body != self.body():
+            raise RuntimeError('Only the fixed scoped MusicKit create request is permitted')
+        if self.attempted:
+            raise RuntimeError('MusicKit creation was already attempted')
+        self.attempted = True
+        return self.delegate.request('POST', path, body)
+
+    def create_once(self):
+        return self.request('POST', '/v1/bundleIdCapabilities', self.body())
 
 
 def public_failure(exc):
@@ -156,6 +184,78 @@ def inspect_music_access(api):
     return result
 
 
+def enable_music_kit(delegate):
+    """Fresh preflight, one sole-service creation if missing, then GET readback."""
+    api = ScopedReadOnlyAPI(delegate)
+    result = inspect_music_access(api)
+    result.update(mode='scoped_music_kit_enable', activation_requested=True,
+                  activation_attempted=False, music_kit_created=False,
+                  configuration_readback_verified=False)
+    if not (result.get('registration_read_allowed') and result.get('capability_read_allowed')
+            and result.get('exact_registration_count') == 1
+            and result.get('compatible_registration_count') == 1):
+        result['activation_status'] = 'preflight_failed_no_write'
+        return result
+    existing_count = result['music_kit_capability_record_count']
+    if existing_count:
+        result['activation_status'] = 'already_present_no_write'
+        result['configuration_readback_verified'] = (existing_count == 1 and all(
+            record['reported_enabled'] is not False for record in result['music_kit_records']))
+        if not result['configuration_readback_verified']:
+            result['activation_status'] = 'present_but_not_verified_no_write'
+        return result
+    # The resource reference remains private and comes only from the exact-ID
+    # registration that the successful GET preflight authorized above.
+    reference = api.capability_path.split('/')[3]
+    writer = SingleMusicKitCreateAPI(delegate, reference)
+    result['activation_attempted'] = True
+    # Until a valid creation response arrives, a transport error cannot prove
+    # that a submitted request did or did not modify the remote service.
+    result['apple_resources_created_or_modified'] = None
+    try:
+        response = writer.create_once()
+    except Exception as exc:
+        result['activation_status'] = 'creation_failed_or_unconfirmed'
+        result['creation_failure'] = public_failure(exc)
+        return result
+    data = response.get('data') if isinstance(response, dict) else None
+    attributes = data.get('attributes') if isinstance(data, dict) else None
+    relationships = data.get('relationships') if isinstance(data, dict) else None
+    bundle_relationship = relationships.get('bundleId') if isinstance(relationships, dict) else None
+    related = bundle_relationship.get('data') if isinstance(bundle_relationship, dict) else None
+    if not (isinstance(data, dict) and data.get('type') == 'bundleIdCapabilities'
+            and isinstance(attributes, dict) and attributes.get('capabilityType') == 'MUSIC_KIT'
+            and (relationships is None or isinstance(relationships, dict))
+            and (bundle_relationship is None or isinstance(bundle_relationship, dict))
+            and (related is None or related == {'type': 'bundleIds', 'id': reference})):
+        result['activation_status'] = 'unexpected_creation_response'
+        return result
+    result['music_kit_created'] = True
+    result['apple_resources_created_or_modified'] = True
+    result['creation_response_verified'] = True
+    try:
+        after = api.collection(api.capability_path)
+        music = [item for item in after
+                 if item.get('attributes', {}).get('capabilityType') == 'MUSIC_KIT']
+        records = [{'reported_enabled': item.get('attributes', {}).get('enabled')
+                    if type(item.get('attributes', {}).get('enabled')) is bool else None,
+                    'settings_enabled_values': sorted(explicit_setting_booleans(
+                        item.get('attributes', {}).get('settings')))} for item in music]
+    except Exception as exc:
+        result['activation_status'] = 'created_readback_failed'
+        result['readback_failure'] = public_failure(exc)
+        return result
+    result['readback_capability_record_count'] = len(after)
+    result['readback_music_kit_record_count'] = len(music)
+    result['readback_music_kit_records'] = records
+    result['other_capability_record_count_unchanged'] = (
+        len(after) - len(music) == result['capability_record_count'])
+    verified = len(music) == 1 and all(item['reported_enabled'] is not False for item in records)
+    result['configuration_readback_verified'] = verified
+    result['activation_status'] = 'created_and_verified' if verified else 'created_readback_not_verified'
+    return result
+
+
 def load_profile_helper():
     spec = importlib.util.spec_from_file_location(
         'existing_profile_helper', Path(__file__).with_name('prepare-ci-profile.py'))
@@ -169,7 +269,11 @@ def validate_ci_scope(environment):
         raise RuntimeError('Only the authorized diagnostic branch may initialize API credentials')
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--enable-music-kit', action='store_true',
+                        help='Enable only MusicKit on the existing verified root App ID if missing')
+    options = parser.parse_args(argv)
     validate_ci_scope(os.environ)
     try:
         helper = load_profile_helper()
@@ -179,16 +283,21 @@ def main():
             with os.fdopen(descriptor, 'w') as stream:
                 stream.write(os.environ['ASC_PRIVATE_KEY'].replace('\\n', '\n').strip() + '\n')
             token = helper.make_jwt(os.environ['ASC_KEY_ID'], os.environ['ASC_ISSUER_ID'], key_path)
-            result = inspect_music_access(ScopedReadOnlyAPI(helper.AppleAPI(token)))
+            delegate = helper.AppleAPI(token)
+            result = enable_music_kit(delegate) if options.enable_music_kit else inspect_music_access(ScopedReadOnlyAPI(delegate))
     except Exception as exc:
-        result = {'schema_version': 1, 'mode': 'scoped_music_access_get_only',
+        result = {'schema_version': 1, 'mode': 'scoped_music_kit_enable' if options.enable_music_kit else 'scoped_music_access_get_only',
                   'target_bundle_identifier': TARGET, 'initialization_failed': True,
                   'failure': public_failure(exc), 'apple_resources_created_or_modified': False,
+                  'activation_requested': options.enable_music_kit, 'activation_attempted': False,
                   'apple_certificate_or_signing_private_key_decoded': False,
                   'signed_ipa_created': False, 'runtime_music_request_tested': False}
     result['recorded_at'] = dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z')
     OUTPUT.parent.mkdir(exist_ok=True)
     OUTPUT.write_text(json.dumps(result, indent=2) + '\n')
+    if options.enable_music_kit:
+        print('Scoped MusicKit activation result saved; inspect the sanitized configuration readback status.')
+        return 0 if result.get('configuration_readback_verified') else 1
     print('GET-only scoped MusicKit configuration diagnostic saved; no Apple resources were modified.')
     return 0 if result.get('capability_read_allowed') else 1
 
