@@ -1,0 +1,108 @@
+"""Scoped MusicKit diagnostics must never mutate Apple or disclose raw records."""
+import importlib.util
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import Mock
+
+spec = importlib.util.spec_from_file_location(
+    'bereal_music_access', Path(__file__).parents[1] / 'scripts/bereal-music-access.py')
+probe = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(probe)
+
+
+def registration(identifier=probe.TARGET, platform='UNIVERSAL', reference='PRIVATE_ROOT_ID'):
+    return {'id': reference, 'attributes': {'identifier': identifier, 'platform': platform}}
+
+
+class MusicAccessTest(unittest.TestCase):
+    def api(self, registrations=None, capabilities=None):
+        delegate = Mock()
+        delegate.request.side_effect = [{'data': registrations if registrations is not None else [registration()]},
+                                        {'data': capabilities or []}]
+        return probe.ScopedReadOnlyAPI(delegate), delegate
+
+    def test_all_mutation_methods_and_get_bodies_are_rejected(self):
+        api, delegate = self.api()
+        for method in ('POST', 'PATCH', 'DELETE', 'PUT', 'get'):
+            with self.assertRaises(RuntimeError):
+                api.request(method, '/v1/bundleIds?filter%5Bidentifier%5D=' + probe.TARGET)
+        with self.assertRaises(RuntimeError):
+            api.request('GET', '/v1/bundleIds', {})
+        delegate.request.assert_not_called()
+
+    def test_exact_filter_and_one_registration_bound_capability_path(self):
+        api, delegate = self.api(capabilities=[{'id': 'PRIVATE_CAP', 'attributes': {
+            'capabilityType': 'MUSIC_KIT', 'enabled': True,
+            'settings': [{'key': 'PRIVATE_SETTING', 'options': [{'enabled': True, 'key': 'PRIVATE_OPTION'}]}]}}])
+        result = probe.inspect_music_access(api)
+        self.assertEqual(result['exact_registration_count'], 1)
+        self.assertTrue(result['music_kit_capability_present'])
+        self.assertEqual(result['music_kit_records'], [{'reported_enabled': True, 'settings_enabled_values': [True]}])
+        self.assertFalse(result['apple_resources_created_or_modified'])
+        self.assertEqual(len(delegate.request.call_args_list), 2)
+        self.assertTrue(all(call.args[0] == 'GET' for call in delegate.request.call_args_list))
+        self.assertIn('filter%5Bidentifier%5D=com.ayato.bereal493', delegate.request.call_args_list[0].args[1])
+        self.assertTrue(delegate.request.call_args_list[1].args[1].startswith('/v1/bundleIds/PRIVATE_ROOT_ID/bundleIdCapabilities?'))
+        serialized = json.dumps(result)
+        for value in ('PRIVATE_ROOT_ID', 'PRIVATE_CAP', 'PRIVATE_SETTING', 'PRIVATE_OPTION'):
+            self.assertNotIn(value, serialized)
+
+    def test_prefix_and_unrelated_results_cannot_expand_capability_scope(self):
+        api, delegate = self.api(registrations=[registration(probe.TARGET + '.Widgets'),
+                                               registration('private.unrelated'), registration()])
+        result = probe.inspect_music_access(api)
+        self.assertEqual(result['exact_registration_count'], 1)
+        self.assertEqual(delegate.request.call_count, 2)
+        self.assertNotIn('private.unrelated', json.dumps(result))
+
+    def test_missing_ambiguous_or_wrong_platform_registration_stops_before_capabilities(self):
+        for registrations in ([], [registration(), registration()], [registration(platform='MAC_OS')]):
+            api, delegate = self.api(registrations=registrations)
+            result = probe.inspect_music_access(api)
+            self.assertFalse(result['capability_read_allowed'])
+            self.assertIsNone(result['music_kit_capability_present'])
+            self.assertEqual(delegate.request.call_count, 1)
+
+    def test_absent_music_record_is_configuration_observation_not_runtime_claim(self):
+        api, _ = self.api(capabilities=[{'id': 'HIDDEN', 'attributes': {'capabilityType': 'PUSH_NOTIFICATIONS',
+                                                                      'settings': 'PRIVATE_ACCOUNT_TEXT'}}])
+        result = probe.inspect_music_access(api)
+        self.assertFalse(result['music_kit_capability_present'])
+        self.assertEqual(result['music_kit_capability_record_count'], 0)
+        self.assertFalse(result['music_kit_runtime_service_status_independently_verified'])
+        self.assertNotIn('PRIVATE_ACCOUNT_TEXT', json.dumps(result))
+
+    def test_raw_apple_failure_is_reduced_to_status(self):
+        api, delegate = self.api()
+        delegate.request.side_effect = RuntimeError('Private resource PRIVATE_SECRET failed (HTTP 403). Raw account text')
+        result = probe.inspect_music_access(api)
+        self.assertEqual(result['registration_failure'], {'http_status': 403})
+        serialized = json.dumps(result)
+        self.assertNotIn('PRIVATE_SECRET', serialized)
+        self.assertNotIn('Raw account text', serialized)
+
+    def test_scope_and_cross_origin_pagination_escape_fail_before_delegate(self):
+        api, delegate = self.api()
+        for path in ('https://evil.example/v1/bundleIds?filter%5Bidentifier%5D=' + probe.TARGET,
+                     '/v1/certificates', '/v1/bundleIds?filter%5Bidentifier%5D=private.other',
+                     '/v1/bundleIds/OTHER/bundleIdCapabilities'):
+            with self.assertRaises(RuntimeError):
+                api.request('GET', path)
+        delegate.request.assert_not_called()
+        api, delegate = self.api()
+        delegate.request.side_effect = [{'data': [], 'links': {'next': 'https://evil.example/v1/bundleIds'}}]
+        result = probe.inspect_music_access(api)
+        self.assertFalse(result['registration_read_allowed'])
+        self.assertEqual(delegate.request.call_count, 1)
+
+    def test_branch_guard_excludes_main_and_other_repositories(self):
+        probe.validate_ci_scope({'GITHUB_REPOSITORY': probe.REPOSITORY, 'GITHUB_REF': probe.REF})
+        for environment in ({}, {'GITHUB_REPOSITORY': probe.REPOSITORY, 'GITHUB_REF': 'refs/heads/main'},
+                            {'GITHUB_REPOSITORY': 'private/other', 'GITHUB_REF': probe.REF}):
+            with self.assertRaises(RuntimeError):
+                probe.validate_ci_scope(environment)
+
+
+if __name__ == '__main__':
+    unittest.main()
