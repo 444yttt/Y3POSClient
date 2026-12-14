@@ -144,9 +144,8 @@ static BOOL BLDCheckpoint(BOOL active) {
 }
 // Retain only an actually observed app queue. Never dispatch_sync or guess a queue.
 static dispatch_queue_t BLDObservedQueue(void) {
- if(NSThread.isMainThread)return dispatch_get_main_queue();
  const char *label=dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL);
- if(!label || strcmp(label,"LocationManagerProvider.workQueue"))return nil;
+ if(!label || strcmp(label,"LocationManagerProvider.workQueue"))return NSThread.isMainThread?dispatch_get_main_queue():nil;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
  dispatch_queue_t queue=dispatch_get_current_queue();
