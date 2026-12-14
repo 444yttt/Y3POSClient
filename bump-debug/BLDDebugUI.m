@@ -43,9 +43,9 @@ static void BLDAppendControllers(UIViewController *controller,UIWindow *window,N
     if(!controller || depth>12 || seen.count>=64)return;
     NSValue *key=[NSValue valueWithNonretainedObject:controller];if([seen containsObject:key])return;[seen addObject:key];
     UIView *view=controller.viewIfLoaded;BOOL own=BLDOwnController(controller);
-    [lines addObject:[NSString stringWithFormat:@"vc[%lu] owner=%@ class=%@ loaded=%d attached=%d view=%@ hidden=%d alpha=%.2f frame=%@ children=%lu",(unsigned long)depth,own?@"debug":@"native",NSStringFromClass(controller.class),controller.isViewLoaded,view.window==window,view?NSStringFromClass(view.class):@"none",view.hidden,(double)view.alpha,NSStringFromCGRect(view?view.frame:CGRectZero),(unsigned long)controller.children.count]];
+    [lines addObject:[NSString stringWithFormat:@"vc[%lu] owner=%@ class=%@ loaded=%d attached=%d view=%@ hidden=%d alpha=%.2f frame=%@ children=%lu",(unsigned long)depth,own?@"debug":@"native",NSStringFromClass(controller.class),controller.isViewLoaded,view.window==window,view?NSStringFromClass(view.class):@"none",view.hidden,(double)view.alpha,NSStringFromCGRect(view?view.frame:CGRectZero),(unsigned long)controller.childViewControllers.count]];
     if(!own && view){NSUInteger visited=0,recorded=0;BLDAppendNativeControls(view,window,lines,&visited,&recorded);}
-    if(!own)for(UIViewController *child in controller.children)BLDAppendControllers(child,window,lines,seen,depth+1);
+    if(!own)for(UIViewController *child in controller.childViewControllers)BLDAppendControllers(child,window,lines,seen,depth+1);
     if(controller.presentedViewController)BLDAppendControllers(controller.presentedViewController,window,lines,seen,depth+1);
 }
 static NSString *BLDRawScreenDiagnostics(void) {
