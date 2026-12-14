@@ -10,6 +10,9 @@ static BOOL enabled;
 static BOOL nativeReady;
 NSUInteger BLDInstalledHookCount(void){return enabled?2:0;}
 BOOL BLDInitializeNativeStartup(void){return YES;}
+// The UIKit host substitutes state APIs; the native hook harness exercises the
+// real host-identity validator with the exact reported SideStore identifier.
+BOOL BLDIsSupportedBundleInfo(NSDictionary *info){(void)info;return YES;}
 BOOL BLDResumeSavedSession(NSError **error){(void)error;return NO;}
 BOOL BLDNativeUIReady(void){return nativeReady;}
 void BLDSetNativeUIReady(BOOL ready){nativeReady=ready;}

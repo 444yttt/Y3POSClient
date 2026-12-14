@@ -43,6 +43,18 @@ def macho(*, library=False, cryptid=0, extra=(), data_offset=512, signature=True
     return bytes(result)
 
 
+def entitlement_macho():
+    data = bytearray(macho())
+    payload = plistlib.dumps({"keychain-access-groups": ["77MC4P97AV.co.amo.shared-group"]}, fmt=plistlib.FMT_BINARY)
+    entry = struct.pack(">II", 0xFADE7171, 8 + len(payload)) + payload
+    blob = struct.pack(">IIIII", 0xFADE0CC0, 20 + len(entry), 1, 5, 20) + entry
+    assert len(blob) <= 256
+    data[768:768+len(blob)] = blob
+    # Signature command follows the segment and encryption commands.
+    struct.pack_into("<I", data, 32 + 152 + 24 + 12, len(blob))
+    return bytes(data)
+
+
 class MachOTests(unittest.TestCase):
     def test_injection_strips_signature_preserves_offsets_and_payload(self):
         source = macho()
@@ -113,7 +125,7 @@ class ArchiveTests(unittest.TestCase):
         self.library.write_bytes(macho(library=True))
         self.info = {"CFBundleExecutable": "Location", "CFBundleIdentifier": "co.amo.ios.location", "CFBundleShortVersionString": "2.135.0", "CFBundleVersion": "261126153935"}
 
-    def create_archive(self, extra=(), info=None):
+    def create_archive(self, extra=(), info=None, main=None):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
             with zipfile.ZipFile(self.source, "w") as archive:
@@ -123,7 +135,7 @@ class ArchiveTests(unittest.TestCase):
                 executable.create_system = 3
                 executable.external_attr = (stat.S_IFREG | 0o755) << 16
                 executable.compress_type = zipfile.ZIP_DEFLATED
-                archive.writestr(executable, macho())
+                archive.writestr(executable, macho() if main is None else main)
                 archive.writestr(pack.APP_PATH + "/asset.dat", b"unchanged arbitrary payload\x00\xff")
                 archive.writestr(pack.APP_PATH + "/_CodeSignature/CodeResources", b"old main signature")
                 archive.writestr(pack.APP_PATH + "/embedded.mobileprovision", b"old profile")
@@ -209,6 +221,35 @@ class ArchiveTests(unittest.TestCase):
         contract = self.create_archive()
         with self.assertRaisesRegex(pack.PackagingError, "Unsupported packaging mode"):
             pack._package_ipa(self.source, self.library, self.output, contract=contract, mode="unknown")
+        self.assertFalse(self.output.exists())
+
+    def test_sidestore_retains_entitlement_source_and_maps_only_keychain_setting(self):
+        info = dict(self.info, KEYCHAIN_SHARED_GROUP="77MC4P97AV.co.amo.shared-group", APP_GROUP_ID="group.co.amo")
+        contract = self.create_archive(info=info, main=entitlement_macho(), extra=[
+            (pack.APP_PATH + "/PlugIns/Test.appex/Info.plist", plistlib.dumps(info)),
+        ])
+        with mock.patch.object(pack, "PINNED_INPUT", contract), mock.patch.object(pack, "_patch_app_identity", side_effect=AssertionError("preserve native startup")):
+            receipt = pack.package_ipa(self.source, self.library, self.output, mode="sidestore", team_id="2CLB9J3SQB")
+        self.assertEqual(receipt["packaging_mode"], "sidestore")
+        self.assertEqual(len(receipt["keychain_configuration_files"]), 2)
+        self.assertEqual(receipt["main_patch"]["signature_commands_removed"], 0)
+        self.assertIn("SideStore must re-sign", receipt["signature"])
+        with zipfile.ZipFile(self.source) as original, zipfile.ZipFile(self.output) as output:
+            before, after = original.read(pack.APP_PATH + "/Location"), output.read(pack.APP_PATH + "/Location")
+            self.assertEqual(after[512:], before[512:])
+            self.assertIn(pack.LC_CODE_SIGNATURE, [kind for kind, _ in pack._macho_commands(after, 2)[0]])
+            expected = dict(info, KEYCHAIN_SHARED_GROUP="2CLB9J3SQB.co.amo.shared-group")
+            self.assertEqual(plistlib.loads(output.read(pack.APP_PATH + "/Info.plist")), expected)
+
+    def test_sidestore_team_scope_and_unknown_keychain_configuration_rejected(self):
+        for team in (None, "short", "2clb9j3sqb", "2CLB9J3SQB.extra"):
+            with self.subTest(team=team), self.assertRaisesRegex(pack.PackagingError, "ten-character"):
+                pack._package_ipa(self.source, self.library, self.output, contract=pack._InputContract(""), mode="sidestore", team_id=team)
+        with self.assertRaisesRegex(pack.PackagingError, "only used by SideStore"):
+            pack.package_ipa(self.source, self.library, self.output, mode="livecontainer", team_id="2CLB9J3SQB")
+        contract = self.create_archive(info=dict(self.info, KEYCHAIN_SHARED_GROUP="unrelated.group"))
+        with self.assertRaisesRegex(pack.PackagingError, "Unexpected original shared Keychain"):
+            pack._package_ipa(self.source, self.library, self.output, contract=contract, mode="sidestore", team_id="2CLB9J3SQB")
         self.assertFalse(self.output.exists())
 
     def test_wrong_bundle_version_and_build_rejected_even_with_matching_hash(self):

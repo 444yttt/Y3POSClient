@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import plistlib
+import re
 import shutil
 import stat
 import struct
@@ -150,7 +151,7 @@ def _file_regions(commands, data_length: int):
     return regions
 
 
-def _patch_macho(data: bytes, *, inject: bool):
+def _patch_macho(data: bytes, *, inject: bool, preserve_entitlements: bool = False):
     commands, old_end = _macho_commands(data, 2 if inject else 6)
     regions = _file_regions(commands, len(data))
     for kind, command in commands:
@@ -158,8 +159,10 @@ def _patch_macho(data: bytes, *, inject: bool):
             name = _dylib_name(command)
             if inject and PurePosixPath(name).name == LIBRARY_NAME:
                 raise PackagingError("The main executable already loads the debug dylib")
-    retained = [command for kind, command in commands if kind != LC_CODE_SIGNATURE]
-    removed = sum(kind == LC_CODE_SIGNATURE for kind, _ in commands)
+    if preserve_entitlements and not inject:
+        raise PackagingError("Entitlement preservation is only supported for the main executable")
+    retained = [command for kind, command in commands if kind != LC_CODE_SIGNATURE or preserve_entitlements]
+    removed = 0 if preserve_entitlements else sum(kind == LC_CODE_SIGNATURE for kind, _ in commands)
     if inject:
         encoded = LOAD_PATH.encode() + b"\0"
         length = (24 + len(encoded) + 7) & ~7
@@ -183,6 +186,7 @@ def _patch_macho(data: bytes, *, inject: bool):
         "old_load_command_end": old_end,
         "new_load_command_end": new_end,
         "payload_offsets_preserved": True,
+        "original_entitlement_blob_retained_for_resigning": preserve_entitlements,
     }
 
 
@@ -248,10 +252,15 @@ def _is_signature_metadata(name: str) -> bool:
     return "_CodeSignature" in parts or bool(parts and parts[-1] == "embedded.mobileprovision")
 
 
-def _package_ipa(source: Path, library: Path, output: Path, *, contract: _InputContract, mode: str = "resign"):
+def _package_ipa(source: Path, library: Path, output: Path, *, contract: _InputContract, mode: str = "resign", team_id: str | None = None):
     """Internal packaging implementation; tests supply their own synthetic contract."""
-    if mode not in ("resign", "livecontainer"):
+    if mode not in ("resign", "livecontainer", "sidestore"):
         raise PackagingError("Unsupported packaging mode")
+    if mode == "sidestore":
+        if not isinstance(team_id, str) or not re.fullmatch(r"[A-Z0-9]{10}", team_id):
+            raise PackagingError("SideStore mode requires a valid ten-character --team-id")
+    elif team_id is not None:
+        raise PackagingError("--team-id is only used by SideStore mode")
     source, library, output = map(Path, (source, library, output))
     if output.resolve() in (source.resolve(), library.resolve()):
         raise PackagingError("Output must differ from both input files")
@@ -288,8 +297,8 @@ def _package_ipa(source: Path, library: Path, output: Path, *, contract: _InputC
                 main_bytes = archive.read(main_name)
             except KeyError as error:
                 raise PackagingError("Missing root executable") from error
-            patched_main, main_patch = _patch_macho(main_bytes, inject=True)
-            if mode == "livecontainer":
+            patched_main, main_patch = _patch_macho(main_bytes, inject=True, preserve_entitlements=mode == "sidestore")
+            if mode in ("livecontainer", "sidestore"):
                 # LiveContainer supplies the guest's original bundle identity and
                 # handles its signing. Do not force the native GalaxyApps key to
                 # compensate for the different ID used by standalone re-signing.
@@ -301,6 +310,7 @@ def _package_ipa(source: Path, library: Path, output: Path, *, contract: _InputC
             with tempfile.NamedTemporaryFile(prefix=".bump-package-", suffix=".ipa", dir=output.parent, delete=False) as stream:
                 temporary = Path(stream.name)
             removed = []
+            keychain_configs = []
             with zipfile.ZipFile(temporary, "w", allowZip64=True) as target:
                 target.comment = archive.comment
                 for entry in entries:
@@ -310,6 +320,18 @@ def _package_ipa(source: Path, library: Path, output: Path, *, contract: _InputC
                     metadata = copy.copy(entry)
                     if entry.filename == main_name:
                         target.writestr(metadata, patched_main)
+                    elif mode == "sidestore" and entry.filename.endswith("/Info.plist"):
+                        original_info = archive.read(entry)
+                        bundle_info = plistlib.loads(original_info)
+                        if isinstance(bundle_info, dict) and "KEYCHAIN_SHARED_GROUP" in bundle_info:
+                            old_group = bundle_info["KEYCHAIN_SHARED_GROUP"]
+                            if not isinstance(old_group, str) or not re.fullmatch(r"[A-Z0-9]{10}\.co\.amo\.shared-group", old_group):
+                                raise PackagingError("Unexpected original shared Keychain configuration")
+                            bundle_info["KEYCHAIN_SHARED_GROUP"] = team_id + ".co.amo.shared-group"
+                            target.writestr(metadata, plistlib.dumps(bundle_info, fmt=plistlib.FMT_BINARY, sort_keys=False))
+                            keychain_configs.append(entry.filename)
+                        else:
+                            target.writestr(metadata, original_info)
                     else:
                         with archive.open(entry) as reader, target.open(metadata, "w", force_zip64=entry.file_size >= zipfile.ZIP64_LIMIT) as writer:
                             shutil.copyfileobj(reader, writer, length=1024 * 1024)
@@ -329,6 +351,8 @@ def _package_ipa(source: Path, library: Path, output: Path, *, contract: _InputC
         return {
             "schema_version": 1,
             "packaging_mode": mode,
+            "sidestore_team_id": team_id,
+            "keychain_configuration_files": keychain_configs,
             "file": output.name,
             "sha256": digest,
             "bytes": output.stat().st_size,
@@ -343,7 +367,9 @@ def _package_ipa(source: Path, library: Path, output: Path, *, contract: _InputC
             "main_patch": main_patch,
             "dylib_patch": library_patch,
             "removed_signing_metadata_count": len(removed),
-            "signature": ("unsigned; import into LiveContainer for guest signing"
+            "signature": ("invalidated original signature retained for entitlement extraction; SideStore must re-sign"
+                          if mode == "sidestore" else
+                          "unsigned; import into LiveContainer for guest signing"
                           if mode == "livecontainer" else
                           "unsigned; requires complete nested-code re-signing"),
             "runtime_validation": "not performed",
@@ -355,9 +381,9 @@ def _package_ipa(source: Path, library: Path, output: Path, *, contract: _InputC
             temporary.unlink(missing_ok=True)
 
 
-def package_ipa(source: Path, library: Path, output: Path, *, mode: str = "resign"):
+def package_ipa(source: Path, library: Path, output: Path, *, mode: str = "resign", team_id: str | None = None):
     """Only the exact user-provided Bump input is accepted by the public API."""
-    return _package_ipa(source, library, output, contract=PINNED_INPUT, mode=mode)
+    return _package_ipa(source, library, output, contract=PINNED_INPUT, mode=mode, team_id=team_id)
 
 
 def main(argv=None):
@@ -365,11 +391,12 @@ def main(argv=None):
     parser.add_argument("source", type=Path)
     parser.add_argument("dylib", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--mode", choices=("resign", "livecontainer"), default="resign",
-                        help="livecontainer preserves the original startup code and bundle configuration")
+    parser.add_argument("--mode", choices=("resign", "livecontainer", "sidestore"), default="resign",
+                        help="sidestore retains entitlement metadata for external re-signing")
+    parser.add_argument("--team-id", help="SideStore signing team from the installed app's crash report")
     args = parser.parse_args(argv)
     try:
-        receipt = package_ipa(args.source, args.dylib, args.output, mode=args.mode)
+        receipt = package_ipa(args.source, args.dylib, args.output, mode=args.mode, team_id=args.team_id)
     except (PackagingError, OSError, zipfile.BadZipFile, RuntimeError) as error:
         parser.exit(1, f"Bump packaging failed: {error}\n")
     print(json.dumps(receipt, indent=2))

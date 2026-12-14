@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 import zipfile
 
-from test_package_ipa import pack, macho
+from test_package_ipa import pack, macho, entitlement_macho
 
 spec = importlib.util.spec_from_file_location("verify_lc", Path(__file__).resolve().parents[1] / "scripts/verify_livecontainer_ipa.py")
 verify = importlib.util.module_from_spec(spec)
@@ -25,12 +25,35 @@ class ProvenanceTests(unittest.TestCase):
                 "CFBundleIdentifier": "co.amo.ios.location", "CFBundleExecutable": "Location",
                 "CFBundleShortVersionString": "2.135.0", "CFBundleVersion": "261126153935",
                 "KEYCHAIN_SHARED_GROUP": "77MC4P97AV.co.amo.shared-group"}))
-            z.writestr(verify.ROOT + "Location", macho())
+            z.writestr(verify.ROOT + "Location", entitlement_macho())
             z.writestr(verify.ROOT + "asset.dat", b"original asset")
         digest = pack.sha256_file(self.source)
         self.addCleanup(mock.patch.stopall)
         mock.patch.object(verify, "PINNED_SHA256", digest).start()
         pack._package_ipa(self.source, self.library, self.output, contract=pack._InputContract(digest), mode="livecontainer")
+
+    def sidestore(self):
+        pack._package_ipa(self.source, self.library, self.output, contract=pack._InputContract(pack.sha256_file(self.source)), mode="sidestore", team_id="2CLB9J3SQB")
+
+    def test_sidestore_accepts_preserved_entitlements_and_matching_keychain_config(self):
+        self.sidestore()
+        receipt = verify.verify(self.source, self.output, self.library, mode="sidestore", team_id="2CLB9J3SQB")
+        self.assertTrue(receipt["entitlements"]["original_shared_keychain_declaration_preserved"])
+        self.assertEqual(receipt["keychain_configuration_files"], [verify.ROOT + "Info.plist"])
+
+    def test_sidestore_rejects_wrong_team_and_unrelated_plist_edits(self):
+        self.sidestore()
+        with self.assertRaisesRegex(ValueError, "configuration edit"):
+            verify.verify(self.source, self.output, self.library, mode="sidestore", team_id="ABCDE12345")
+        def alter(data):
+            info=plistlib.loads(data); info["CFBundleIdentifier"]="unrelated.app"; return plistlib.dumps(info)
+        self.rewrite(verify.ROOT + "Info.plist", alter)
+        with self.assertRaisesRegex(ValueError, "configuration edit"):
+            verify.verify(self.source, self.output, self.library, mode="sidestore", team_id="2CLB9J3SQB")
+
+    def test_sidestore_rejects_missing_entitlement_command(self):
+        with self.assertRaisesRegex(ValueError, "load-command edits"):
+            verify.verify(self.source, self.output, self.library, mode="sidestore", team_id="2CLB9J3SQB")
 
     def rewrite(self, name, change):
         with zipfile.ZipFile(self.output) as z:

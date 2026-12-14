@@ -1,0 +1,18 @@
+{
+  "input_main_sha256": "5cfe7ed0c302e1a5bd420f99fe9d7c30a17425f0abce21c311601039ea18a71c",
+  "installed_bundle_identifier": "co.amo.ios.location.2CLB9J3SQB",
+  "distribution_confirmed_by_user": "SideStore",
+  "fault_offset": "0x198c04",
+  "fault_instruction": "brk #1",
+  "nil_url_check": "0x1989bc..0x1989d0",
+  "optional_is_nil_branch": "b.eq 0x100198c04",
+  "build_info_vtable_file_offset": "0x80f01e0",
+  "group_getter_slot": "0xe8",
+  "group_getter": "0x100c18338",
+  "app_group_field_offset": "0x38",
+  "container_api_call": "0x100c1837c",
+  "getter_sha256": "bdebdd84b41819a409eb74b77bafc425da95a4f8cc53a964586c3b01251322d1",
+  "side_store_source": "613382511840fe3a8bcbb604eeb16edee492ce8e",
+  "side_sign_source": "752d1ef602aa792a432ffa1e71646dc1ecf7363c",
+  "scope": "Static control-flow match, not execution of Bump on a device"
+}
