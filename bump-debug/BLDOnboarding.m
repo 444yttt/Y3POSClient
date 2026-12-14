@@ -14,22 +14,34 @@ static BOOL BLDAgeView(id view) {
 static BOOL BLDAgeController(id controller) {
     return BLDNamed(controller,@"OnboardingLib.AgeViewController",@"_TtC13OnboardingLib17AgeViewController");
 }
+static NSURL *BLDTraceURL(void) {
+    NSURL *root=[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    return [[root URLByAppendingPathComponent:@"BumpLocationDebug" isDirectory:YES] URLByAppendingPathComponent:@"onboarding-trace.json"];
+}
 static NSMutableArray<NSString *> *BLDTrace(void) {
     static NSMutableArray *events;static dispatch_once_t once;
     dispatch_once(&once, ^{
         events=[NSMutableArray new];
-        id saved=[NSUserDefaults.standardUserDefaults objectForKey:@"bld.onboardingTrace.v10"];
+        NSURL *url=BLDTraceURL();NSData *data=url?[NSData dataWithContentsOfURL:url]:nil;
+        id saved=data.length && data.length<=32768 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
         if([saved isKindOfClass:NSArray.class])for(id entry in saved)
             if([entry isKindOfClass:NSString.class] && [entry length]<=1600 && events.count<16)[events addObject:entry];
     });return events;
 }
 static void BLDRecord(NSString *event) {
+    if(event.length>1500)event=[event substringToIndex:1500];
     NSMutableArray *events=BLDTrace();
     @synchronized(events) {
         [events addObject:[NSString stringWithFormat:@"t=%.2f %@",NSProcessInfo.processInfo.systemUptime,event]];
         while(events.count>16)[events removeObjectAtIndex:0];
-        // Only class names, lengths, operation names and code offsets persist.
-        [NSUserDefaults.standardUserDefaults setObject:[events copy] forKey:@"bld.onboardingTrace.v10"];
+        // Keep observations out of native preferences and their change signals.
+        NSData *data=[NSJSONSerialization dataWithJSONObject:events options:0 error:NULL];
+        static dispatch_queue_t writer;static dispatch_once_t once;dispatch_once(&once,^{writer=dispatch_queue_create("bld.onboarding.trace",DISPATCH_QUEUE_SERIAL);});
+        dispatch_async(writer,^{
+            NSURL *url=BLDTraceURL();if(!url)return;
+            [NSFileManager.defaultManager createDirectoryAtURL:url.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:NULL];
+            [data writeToURL:url options:NSDataWritingAtomic error:NULL];
+        });
     }
 }
 static NSString *BLDCallers(void) {
