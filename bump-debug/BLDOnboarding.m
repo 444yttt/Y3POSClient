@@ -122,18 +122,30 @@ static UIView *BLDFindAgeView(UIView *view,NSUInteger *budget) {
     for(UIView *child in view.subviews){UIView *found=BLDFindAgeView(child,budget);if(found)return found;}
     return nil;
 }
+static BOOL BLDVisibleContent(UIView *view,UIWindow *window,NSUInteger *budget) {
+    if(!view || !*budget || view.window!=window || view.hidden || view.alpha<=0.01 ||
+       [view.accessibilityIdentifier hasPrefix:@"bld."] || [view isKindOfClass:UINavigationBar.class] || [view isKindOfClass:UIToolbar.class])return NO;
+    (*budget)--;
+    if([view isKindOfClass:UIControl.class] || ([view isKindOfClass:UILabel.class] && ((UILabel *)view).text.length) ||
+       ([view isKindOfClass:UIImageView.class] && ((UIImageView *)view).image))return YES;
+    NSString *name=NSStringFromClass(view.class);
+    if([name containsString:@"."] || [name hasPrefix:@"_Tt"] || [NSStringFromClass(view.layer.class) containsString:@"Metal"])return YES;
+    for(UIView *child in view.subviews)if(BLDVisibleContent(child,window,budget))return YES;
+    return NO;
+}
 static BOOL BLDContent(UIViewController *controller,UIWindow *window,NSUInteger *budget) {
     if(!controller || !*budget)return NO;(*budget)--;
     UIView *view=controller.viewIfLoaded;
     if(!view || view.window!=window || view.hidden || view.alpha<=0.01)return NO;
-    if([controller isKindOfClass:UINavigationController.class])
-        return BLDContent(((UINavigationController *)controller).topViewController,window,budget);
+    if([controller isKindOfClass:UINavigationController.class]) {
+        UIViewController *top=((UINavigationController *)controller).topViewController;
+        return top?BLDContent(top,window,budget):BLDVisibleContent(view,window,budget);
+    }
     if(controller.childViewControllers.count) {
         for(UIViewController *child in controller.childViewControllers)if(BLDContent(child,window,budget))return YES;
         return NO;
     }
-    for(UIView *child in view.subviews)if(!child.hidden && child.alpha>0.01 && ![child.accessibilityIdentifier hasPrefix:@"bld."])return YES;
-    return NO;
+    return BLDVisibleContent(view,window,budget);
 }
 BOOL BLDHasNativeContent(UIWindow *window){NSUInteger budget=100;return BLDContent(window.rootViewController,window,&budget);}
 

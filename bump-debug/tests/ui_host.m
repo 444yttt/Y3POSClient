@@ -402,6 +402,9 @@ static void ageContinuationChecks(dispatch_block_t completion) {
         check([trace containsString:@"nav.set count=0"],@"native empty-stack transition is recorded without changing it");
         after(1.2,^{
             check(!BLDNativeUIReady(),@"empty native stack keeps replay pending");
+            UILabel *content=[[UILabel alloc] initWithFrame:CGRectMake(20,100,250,80)];content.text=@"Direct native content";[navigation.view addSubview:content];
+            check(BLDHasNativeContent(hostWindow),@"direct native content is recognized even when a custom navigation container has no stack");
+            [content removeFromSuperview];
             [navigation willMoveToParentViewController:nil];[navigation.view removeFromSuperview];[navigation removeFromParentViewController];
             waitFor(^BOOL{return BLDNativeUIReady();},200,^{checkHost();completion();});
         });
