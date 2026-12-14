@@ -735,6 +735,54 @@ def exact_profile(module, api, certificate, der, team, identifier, device, creat
     return (raw, profile), {"created_bundle_count": int(created_bundle), "created_profile_count": 1, "reused_profile_count": 0}
 
 
+
+# Exact CMS from the previously verified Bump release, never a new device grant.
+EXISTING_BUMP_PROFILE_SHA256 = "dc2c90cb5130323e002401e84482acfaad94fbcbdd97682d7b1ccb869961e3ea"
+
+class ExistingBumpDeviceAPI(ReadOnlyAPI):
+    def __init__(self, api, udid):
+        super().__init__(api)
+        self.udid = udid
+
+    def collection(self, path, query=None):
+        resources = self.api.collection(path, query)
+        if path == "/v1/devices":
+            return [item for item in resources if item.get("attributes", {}).get("udid") == self.udid]
+        return resources
+
+
+def existing_bump_signing_readiness(module, api, der):
+    try:
+        return module.signing_readiness(api, der)
+    except RuntimeError as error:
+        if str(error) != "Expected exactly the one registered enabled iOS device":
+            raise
+    # Multiple registered devices do not authorize widening this build's scope.
+    # Recover the one existing Bump device from its exact, signed profile only.
+    matches = []
+    for resource in api.collection("/v1/profiles", {"fields[profiles]": "uuid,profileType,profileState,profileContent,expirationDate"}):
+        attributes = resource.get("attributes", {})
+        if attributes.get("profileType") != "IOS_APP_ADHOC" or attributes.get("profileState") != "ACTIVE":
+            continue
+        if not attributes.get("profileContent"):
+            resource = api.request("GET", "/v1/profiles/" + resource_id(resource.get("id")))["data"]
+            attributes = resource.get("attributes", {})
+        raw = module.helper.decode_base64(attributes.get("profileContent", ""))
+        if hashlib.sha256(raw).hexdigest() == EXISTING_BUMP_PROFILE_SHA256:
+            matches.append((resource, raw))
+    if len(matches) != 1:
+        raise BumpError("previous_bump_profile_not_unique_or_missing")
+    resource, raw = matches[0]
+    profile = plistlib.loads(module.run(["openssl", "cms", "-verify", "-inform", "DER", "-noverify"], raw))
+    devices = profile.get("ProvisionedDevices")
+    if not isinstance(devices, list) or len(devices) != 1 or not isinstance(devices[0], str) or not devices[0]:
+        raise BumpError("previous_bump_profile_device_scope_invalid")
+    proof = module.probe_profile_compatibility(resource, der, os.environ["APPLE_TEAM_ID"], devices[0])
+    if proof.get("application_identifier_kind") != "wildcard" or set(proof.get("compatible_scoped_identifiers", [])) != {ROOT_ID + suffix for suffix in SUFFIXES}:
+        raise BumpError("previous_bump_profile_scope_invalid")
+    return module.signing_readiness(ExistingBumpDeviceAPI(api, devices[0]), der)
+
+
 def prepare_identity(module, root, need_private_key, create_profiles=False):
     alternate_certificate = bool(os.environ.get("DIST_P12_BASE64"))
     alternate_password = bool(os.environ.get("DIST_P12_PASSWORD"))
@@ -743,14 +791,14 @@ def prepare_identity(module, root, need_private_key, create_profiles=False):
     p12, primary_der, key, asc = module.decode_identity(root, need_private_key=need_private_key)
     underlying_api = module.RefreshingAppleAPI(asc)
     api = ReadOnlyAPI(underlying_api)
-    certificate, device = module.signing_readiness(api, primary_der)
+    certificate, device = existing_bump_signing_readiness(module, api, primary_der)
     der, password_env, identity_role = primary_der, "P12_PASSWORD", "existing_primary"
     if alternate_certificate:
         alternate = root / "alternate"
         alternate.mkdir(mode=0o700)
         p12, der, _, _ = module.decode_identity(alternate, need_private_key=False,
             certificate_env="DIST_P12_BASE64", password_env="DIST_P12_PASSWORD")
-        certificate, alternate_device = module.signing_readiness(api, der)
+        certificate, alternate_device = existing_bump_signing_readiness(module, api, der)
         if alternate_device["attributes"]["udid"] != device["attributes"]["udid"]:
             raise BumpError("registered_device_changed")
         password_env, identity_role = "DIST_P12_PASSWORD", "existing_alternate"
