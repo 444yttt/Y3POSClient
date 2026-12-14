@@ -140,7 +140,12 @@ static BOOL BLDContent(UIViewController *controller,UIWindow *window,NSUInteger 
     if(!view || view.window!=window || view.hidden || view.alpha<=0.01)return NO;
     if([controller isKindOfClass:UINavigationController.class]) {
         UIViewController *top=((UINavigationController *)controller).topViewController;
-        return top?BLDContent(top,window,budget):BLDVisibleContent(view,window,budget);
+        if(top)return BLDContent(top,window,budget);
+        // This Bump container displays its destination through its stack. Its
+        // wrapper views remain attached and can look like content when empty.
+        if(BLDNamed(controller,@"NavigationInternal.TopViewControllerForwarderNavigationController",
+                    @"_TtC18NavigationInternal46TopViewControllerForwarderNavigationController"))return NO;
+        return BLDVisibleContent(view,window,budget);
     }
     if(controller.childViewControllers.count) {
         for(UIViewController *child in controller.childViewControllers)if(BLDContent(child,window,budget))return YES;

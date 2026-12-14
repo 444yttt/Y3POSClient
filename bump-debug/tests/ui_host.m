@@ -417,7 +417,7 @@ static void ageContinuationChecks(dispatch_block_t completion) {
             NSString *startupTrace=[BLDOnboardingDiagnostics() componentsJoinedByString:@"\n"];
             check([startupTrace containsString:@"startup content=0 onboarding=0"],@"empty startup is recorded even when no native navigation callback arrives");
             UILabel *content=[[UILabel alloc] initWithFrame:CGRectMake(20,100,250,80)];content.text=@"Direct native content";[navigation.view addSubview:content];
-            check(BLDHasNativeContent(hostWindow),@"direct native content is recognized even when a custom navigation container has no stack");
+            check(!BLDHasNativeContent(hostWindow),@"Bump's empty forwarding navigation stays unready even with an attached placeholder");
             [content removeFromSuperview];
             [navigation willMoveToParentViewController:nil];[navigation.view removeFromSuperview];[navigation removeFromParentViewController];
             waitFor(^BOOL{return BLDNativeUIReady();},200,^{checkHost();completion();});
