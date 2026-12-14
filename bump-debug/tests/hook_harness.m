@@ -79,11 +79,11 @@ static void checkStartup(void) {
     NSMutableDictionary *info = [@{@"CFBundleIdentifier":@"com.ayato.bumpdebug.2CLB9J3SQB",
         @"CFBundleShortVersionString":@"2.135.0", @"CFBundleVersion":@"261126153935", @"CFBundleExecutable":@"Location"} mutableCopy];
     REQUIRE(BLDIsSupportedBundleInfo(info), "installed team-suffixed identity supported");
-    for (NSString *identifier in @[@"co.amo.ios.location", @"com.ayato.bumpdebug"]) {
+    for (NSString *identifier in @[@"co.amo.ios.location", @"co.amo.ios.location.2CLB9J3SQB", @"co.amo.ios.location.ABCDE12345", @"com.ayato.bumpdebug"]) {
         info[@"CFBundleIdentifier"] = identifier;
         REQUIRE(BLDIsSupportedBundleInfo(info), "original and delivery identities supported");
     }
-    for (NSString *identifier in @[@"com.unrelated.app", @"com.ayato.bumpdebug.evil", @"com.ayato.bumpdebug.2CLB9J3SQB.extra", @"com.ayato.bumpdebug.2clb9j3sqb"]) {
+    for (NSString *identifier in @[@"com.unrelated.app", @"com.ayato.bumpdebug.evil", @"com.ayato.bumpdebug.2CLB9J3SQB.extra", @"com.ayato.bumpdebug.2clb9j3sqb", @"co.amo.ios.location.evil", @"co.amo.ios.location.2CLB9J3SQB.extra", @"co.amo.ios.location.2clb9j3sqb", @"co.amo.ios.location.2CLB9J3SQ", @"co.amo.ios.locationX.2CLB9J3SQB", @"co.amo.ios.location.!!!!!!!!!!"]) {
         info[@"CFBundleIdentifier"] = identifier;
         REQUIRE(!BLDIsSupportedBundleInfo(info), "unrelated or malformed identity rejected");
     }

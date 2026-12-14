@@ -452,13 +452,15 @@ NSString *BLDStatusText(void) {
 BOOL BLDIsSupportedBundleInfo(NSDictionary *info) {
     NSString *identifier = info[@"CFBundleIdentifier"];
     if (![identifier isKindOfClass:NSString.class]) return NO;
-    BOOL allowed = [identifier isEqualToString:@"co.amo.ios.location"] ||
-                   [identifier isEqualToString:@"com.ayato.bumpdebug"];
-    NSString *prefix = @"com.ayato.bumpdebug.";
-    if ([identifier hasPrefix:prefix]) {
-        NSString *suffix = [identifier substringFromIndex:prefix.length];
-        NSCharacterSet *teamCharacters = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"];
-        allowed = suffix.length == 10 && [suffix rangeOfCharacterFromSet:teamCharacters.invertedSet].location == NSNotFound;
+    BOOL allowed = NO;
+    for (NSString *base in @[@"co.amo.ios.location", @"com.ayato.bumpdebug"]) {
+        if ([identifier isEqualToString:base]) { allowed = YES; break; }
+        NSString *prefix = [base stringByAppendingString:@"."];
+        if ([identifier hasPrefix:prefix]) {
+            NSString *suffix = [identifier substringFromIndex:prefix.length];
+            NSCharacterSet *teamCharacters = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"];
+            if (suffix.length == 10 && [suffix rangeOfCharacterFromSet:teamCharacters.invertedSet].location == NSNotFound) { allowed = YES; break; }
+        }
     }
     return allowed && [info[@"CFBundleShortVersionString"] isEqualToString:@"2.135.0"] &&
         [info[@"CFBundleVersion"] isEqualToString:@"261126153935"] &&
@@ -633,7 +635,7 @@ BOOL BLDInitializeNativeStartup(void){
 #ifndef BLD_TEST_HOST
 __attribute__((constructor)) static void BLDInitialize(void) {
     @autoreleasepool {
-        BLDInitializeNativeStartup();
+        if (!BLDInitializeNativeStartup()) return;
         dispatch_async(dispatch_get_main_queue(), ^{ BLDInstallDebugUI(); });
     }
 }

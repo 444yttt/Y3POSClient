@@ -245,7 +245,8 @@ static void openDebugChecks(void) {
         [toggle sendActionsForControlEvents:UIControlEventTouchUpInside];
         check(!copy.hidden,@"diagnostics can be expanded");
         [copy sendActionsForControlEvents:UIControlEventTouchUpInside];
-        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v8-native-startup"],@"diagnostic copy identifies keyboard revision");
+        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v9-sidestore-startup"],@"diagnostic copy identifies SideStore startup revision");
+        check([UIPasteboard.generalPasteboard.string containsString:@"hostBundle="],@"diagnostic copy includes the actual signed bundle identity");
         NSString *diagnostics=UIPasteboard.generalPasteboard.string;
         check([diagnostics containsString:@"BEFORE POSITION PANEL"] && [diagnostics containsString:@"CURRENT SCREEN"],@"diagnostics separate native pre-panel state from debug presentation");
         check([diagnostics containsString:@"owner=debug"] && [diagnostics containsString:@"owner=native"] && [diagnostics containsString:@"installedHooks="],@"diagnostics label debug controllers and startup hook state");

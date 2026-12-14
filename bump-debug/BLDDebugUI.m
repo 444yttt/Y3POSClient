@@ -53,7 +53,9 @@ static void BLDAppendControllers(UIViewController *controller,UIWindow *window,N
     if(controller.presentedViewController)BLDAppendControllers(controller.presentedViewController,window,lines,seen,depth+1);
 }
 static NSString *BLDRawScreenDiagnostics(void) {
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v8-native-startup"];
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v9-sidestore-startup"];
+    NSDictionary *hostInfo=NSBundle.mainBundle.infoDictionary;
+    [lines addObject:[NSString stringWithFormat:@"hostBundle=%@ supportedHost=%d",hostInfo[@"CFBundleIdentifier"] ?: @"none",BLDIsSupportedBundleInfo(hostInfo)]];
     [lines addObject:[NSString stringWithFormat:@"feedEnabled=%d uiReady=%d installedHooks=%lu autoResume=%d",BLDIsEnabled(),BLDNativeUIReady(),(unsigned long)BLDInstalledHookCount(),BLDResumeEnabled()]];
     [lines addObject:[NSString stringWithFormat:@"appState=%ld keyboardVisible=%d lastKeyboard=%@", (long)UIApplication.sharedApplication.applicationState, BLDKeyboardVisible, NSStringFromCGRect(BLDLastKeyboardFrame)]];
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
