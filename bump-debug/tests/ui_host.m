@@ -2,6 +2,7 @@
 #import "../BLDState.h"
 #import "../BLDLibrary.h"
 #import "../BLDReplay.h"
+#import "../BLDOnboarding.h"
 #import <math.h>
 #import <stdlib.h>
 #import <objc/runtime.h>
@@ -251,7 +252,7 @@ static void openDebugChecks(void) {
         [toggle sendActionsForControlEvents:UIControlEventTouchUpInside];
         check(!copy.hidden,@"diagnostics can be expanded");
         [copy sendActionsForControlEvents:UIControlEventTouchUpInside];
-        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v9-sidestore-startup"],@"diagnostic copy identifies SideStore startup revision");
+        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v10-age-continue"],@"diagnostic copy identifies age continuation revision");
         check([UIPasteboard.generalPasteboard.string containsString:@"hostBundle="],@"diagnostic copy includes the actual signed bundle identity");
         NSString *diagnostics=UIPasteboard.generalPasteboard.string;
         check([diagnostics containsString:@"BEFORE POSITION PANEL"] && [diagnostics containsString:@"CURRENT SCREEN"],@"diagnostics separate native pre-panel state from debug presentation");
@@ -347,6 +348,65 @@ static void openDebugChecks(void) {
         });
     });
 }
+static NSUInteger manualAgeCommits, nativeAgeEdits;
+static NSString *lastConfirmedAge;
+static void fixtureNativeAgeTap(id view,SEL selector) {
+    (void)selector;
+    UITextField *field=(UITextField *)find(view,^BOOL(UIView *v){return [v isKindOfClass:UITextField.class];});
+    manualAgeCommits++;lastConfirmedAge=[field.text copy];
+}
+static void fixtureNativeAgeEdit(id view,SEL selector){(void)view;(void)selector;nativeAgeEdits++;}
+static void ageContinuationChecks(dispatch_block_t completion) {
+    check(button(nil,@"bld.confirmNativeAge")==nil,@"age assistance is absent from unrelated controllers");
+    Class ageClass=objc_getClass("_TtC13OnboardingAPI7AgeView");
+    class_addMethod(ageClass,NSSelectorFromString(@"tapButton"),(IMP)fixtureNativeAgeTap,"v@:");
+    class_addMethod(ageClass,NSSelectorFromString(@"textFieldDidChange"),(IMP)fixtureNativeAgeEdit,"v@:");
+    Class controllerClass=objc_allocateClassPair(UIViewController.class,"OnboardingLib.AgeViewController",0);objc_registerClassPair(controllerClass);
+    Class navigationClass=objc_allocateClassPair(UINavigationController.class,"NavigationInternal.TopViewControllerForwarderNavigationController",0);objc_registerClassPair(navigationClass);
+    UIViewController *controller=[controllerClass new];
+    UIView *age=[[ageClass alloc] initWithFrame:hostRoot.view.bounds];age.backgroundColor=UIColor.whiteColor;
+    UITextField *field=[[UITextField alloc] initWithFrame:CGRectMake(100,180,150,70)];field.keyboardType=UIKeyboardTypeNumberPad;field.text=@"19";[age addSubview:field];
+    controller.view=age;
+    UINavigationController *navigation=[[navigationClass alloc] initWithRootViewController:controller];
+    [hostRoot addChildViewController:navigation];navigation.view.frame=hostRoot.view.bounds;[hostRoot.view addSubview:navigation.view];[navigation didMoveToParentViewController:hostRoot];
+    BLDRefreshOnboardingControls(hostWindow,NO);
+    after(1.2,^{
+        UIButton *confirm=button(nil,@"bld.confirmNativeAge");
+        check(confirm && confirm.enabled && !confirm.hidden,@"only the exact attached native age screen gets a confirmation control");
+        check(manualAgeCommits==0 && [field.text isEqual:@"19"],@"refresh never submits or alters native age input");
+        [controller.view layoutIfNeeded];CGRect frame=[confirm convertRect:confirm.bounds toView:controller.view];
+        check(CGRectContainsRect(UIEdgeInsetsInsetRect(controller.view.bounds,controller.view.safeAreaInsets),frame),@"age action stays within the app's local compatibility surface");
+        check(!BLDNativeUIReady(),@"native age screen is still onboarding");
+        field.text=@"invalid";
+        [confirm sendActionsForControlEvents:UIControlEventTouchUpInside];
+        check(manualAgeCommits==0,@"stale enabled state cannot submit invalid input");
+        field.text=@"19";BLDRefreshOnboardingControls(hostWindow,NO);
+        [field becomeFirstResponder];[confirm sendActionsForControlEvents:UIControlEventTouchUpInside];
+        check(manualAgeCommits==1 && [lastConfirmedAge isEqual:@"19"] && !field.isFirstResponder,@"explicit confirmation invokes the original native action with untouched input and closes the keyboard");
+        [confirm sendActionsForControlEvents:UIControlEventTouchUpInside];
+        check(manualAgeCommits==1,@"rapid duplicate confirmation is suppressed");
+        ((void (*)(id,SEL))class_getMethodImplementation(ageClass,NSSelectorFromString(@"textFieldDidChange")))(age,NSSelectorFromString(@"textFieldDidChange"));
+        check(nativeAgeEdits==1,@"passive age observer forwards to the native method exactly once");
+        NSString *trace=[BLDOnboardingDiagnostics() componentsJoinedByString:@"\n"];
+        BOOL safeTrace=YES;
+        for(NSString *event in BLDOnboardingDiagnostics())if([event containsString:@" age."] &&
+            [event rangeOfString:@"^t=[0-9.]+ age\\.(manual|edit) (length=[0-9]+|returned)$" options:NSRegularExpressionSearch].location==NSNotFound)safeTrace=NO;
+        check([trace containsString:@"age.manual length=2"] && safeTrace,@"age diagnostics contain counts without the entered age");
+        BLDRefreshOnboardingControls(hostWindow,YES);
+        check(confirm.superview==nil,@"age action leaves the hierarchy while the settings panel is presented");
+        BLDRefreshOnboardingControls(hostWindow,NO);
+        [navigation setViewControllers:@[] animated:NO];
+        BLDRefreshOnboardingControls(hostWindow,NO);
+        check(button(nil,@"bld.confirmNativeAge")==nil && !BLDHasNativeContent(hostWindow),@"empty native navigation does not retain stale age actions or claim ready content");
+        trace=[BLDOnboardingDiagnostics() componentsJoinedByString:@"\n"];
+        check([trace containsString:@"nav.set count=0"],@"native empty-stack transition is recorded without changing it");
+        after(1.2,^{
+            check(!BLDNativeUIReady(),@"empty native stack keeps replay pending");
+            [navigation willMoveToParentViewController:nil];[navigation.view removeFromSuperview];[navigation removeFromParentViewController];
+            waitFor(^BOOL{return BLDNativeUIReady();},200,^{checkHost();completion();});
+        });
+    });
+}
 static void nativeAutoDismissChecks(void) {
     nativeAge.text=@"20";[nativeAge becomeFirstResponder];
     [NSNotificationCenter.defaultCenter postNotificationName:UITextFieldTextDidChangeNotification object:nativeAge];
@@ -356,7 +416,7 @@ static void nativeAutoDismissChecks(void) {
         check(nativeContinues==submits,@"injection UI never submits or navigates native onboarding");
         check(!BLDNativeUIReady(),@"native age screen keeps replay in a safe pending state");
         [hostWindow endEditing:YES];[nativeAgeContainer removeFromSuperview];
-        waitFor(^BOOL{return BLDNativeUIReady();},200,^{check(BLDNativeUIReady(),@"replay becomes ready only after native onboarding leaves the hierarchy");openDebugChecks();});
+        waitFor(^BOOL{return BLDNativeUIReady();},200,^{check(BLDNativeUIReady(),@"replay becomes ready only after native onboarding leaves the hierarchy");ageContinuationChecks(^{openDebugChecks();});});
     });
 }
 static void runChecks(void) {

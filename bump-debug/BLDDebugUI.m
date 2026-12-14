@@ -1,6 +1,7 @@
 #import "BLDState.h"
 #import "BLDLibrary.h"
 #import "BLDReplay.h"
+#import "BLDOnboarding.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <UIKit/UIKit.h>
 #include <math.h>
@@ -47,13 +48,15 @@ static void BLDAppendControllers(UIViewController *controller,UIWindow *window,N
     if(!controller || depth>12 || seen.count>=64)return;
     NSValue *key=[NSValue valueWithNonretainedObject:controller];if([seen containsObject:key])return;[seen addObject:key];
     UIView *view=controller.viewIfLoaded;BOOL own=BLDOwnController(controller);
+    if([controller isKindOfClass:UINavigationController.class])[lines addObject:[NSString stringWithFormat:@"nativeNavStack=%lu",(unsigned long)((UINavigationController *)controller).viewControllers.count]];
     [lines addObject:[NSString stringWithFormat:@"vc[%lu] owner=%@ class=%@ loaded=%d attached=%d view=%@ hidden=%d alpha=%.2f frame=%@ children=%lu",(unsigned long)depth,own?@"debug":@"native",NSStringFromClass(controller.class),controller.isViewLoaded,view.window==window,view?NSStringFromClass(view.class):@"none",view.hidden,(double)view.alpha,NSStringFromCGRect(view?view.frame:CGRectZero),(unsigned long)controller.childViewControllers.count]];
     if(!own && view){NSUInteger visited=0,recorded=0;BLDAppendNativeControls(view,window,lines,&visited,&recorded);}
     if(!own)for(UIViewController *child in controller.childViewControllers)BLDAppendControllers(child,window,lines,seen,depth+1);
     if(controller.presentedViewController)BLDAppendControllers(controller.presentedViewController,window,lines,seen,depth+1);
 }
 static NSString *BLDRawScreenDiagnostics(void) {
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v9-sidestore-startup"];
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v10-age-continue"];
+    [lines addObjectsFromArray:BLDOnboardingDiagnostics()];
     NSDictionary *hostInfo=NSBundle.mainBundle.infoDictionary;
     [lines addObject:[NSString stringWithFormat:@"hostBundle=%@ supportedHost=%d",hostInfo[@"CFBundleIdentifier"] ?: @"none",BLDIsSupportedBundleInfo(hostInfo)]];
     [lines addObject:[NSString stringWithFormat:@"feedEnabled=%d uiReady=%d installedHooks=%lu autoResume=%d",BLDIsEnabled(),BLDNativeUIReady(),(unsigned long)BLDInstalledHookCount(),BLDResumeEnabled()]];
@@ -721,11 +724,13 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
 }
 - (void)refresh {
     UIWindow *window = [self readyAppWindow];
-    if (!window) { self.debugButton.hidden = YES; self.appKeyboardButton.hidden = YES; return; }
+    if (!window) { self.debugButton.hidden = YES; self.appKeyboardButton.hidden = YES; BLDRefreshOnboardingControls(nil,YES); return; }
+    BLDRefreshOnboardingControls(window,self.navigation!=nil);
     NSUInteger budget=400;
     BOOL onboarding=BLDHasOnboardingView(window.rootViewController.viewIfLoaded,window,&budget);
-    if(onboarding || self.stableRoot!=window.rootViewController){self.stableRoot=window.rootViewController;self.readySince=0;BLDSetNativeUIReady(NO);}
-    if(!onboarding){if(!self.readySince)self.readySince=NSProcessInfo.processInfo.systemUptime;else if(NSProcessInfo.processInfo.systemUptime-self.readySince>=1)BLDSetNativeUIReady(YES);}
+    BOOL content=BLDHasNativeContent(window);
+    if(onboarding || !content || self.stableRoot!=window.rootViewController){self.stableRoot=window.rootViewController;self.readySince=0;BLDSetNativeUIReady(NO);}
+    if(!onboarding && content){if(!self.readySince)self.readySince=NSProcessInfo.processInfo.systemUptime;else if(NSProcessInfo.processInfo.systemUptime-self.readySince>=1)BLDSetNativeUIReady(YES);}
     if (self.navigation && !self.navigation.presentingViewController && !self.navigation.isBeingPresented && !self.closing) {
         [self.form rememberFields]; self.navigation = nil; self.form = nil;
     }
