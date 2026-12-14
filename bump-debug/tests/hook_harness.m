@@ -352,8 +352,8 @@ int main(void) {
         REQUIRE(batch.count==1,"historical native batch collapses to one current synthetic fix");
         REQUIRE([((CLLocation *)batch[0]).timestamp compare:original.timestamp]!=NSOrderedAscending,"stale native timestamp cannot rewind path");
         id batchForwarded=[secondClass new];deliver(batchForwarded,firstManager,batch);
-        NSArray *forwarded=objc_getAssociatedObject(batchForwarded,receivedKey);
-        REQUIRE(forwarded.count==1 && fabs(((CLLocation *)forwarded[0]).coordinate.latitude-35)<1e-9,"forwarded fixes remain on active route");
+        NSArray *forwardedBatch=objc_getAssociatedObject(batchForwarded,receivedKey);
+        REQUIRE(forwardedBatch.count==1 && fabs(((CLLocation *)forwardedBatch[0]).coordinate.latitude-35)<1e-9,"forwarded fixes remain on active route");
 
 
 
