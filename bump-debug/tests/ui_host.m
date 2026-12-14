@@ -185,12 +185,15 @@ static void libraryChecks(UIViewController *form,dispatch_block_t completion) {
     NSDictionary *saved=[BLDLibrary.sharedLibrary snapshot][@"routes"][0];
     check([saved[@"name"] isEqual:@"Fixture route"] && !enabled && starts==0,@"saving route persists without starting injection");
     [button(nil,@"bld.openLibrary") sendActionsForControlEvents:UIControlEventTouchUpInside];
-    after(0.6,^{
+    waitFor(^BOOL{
+        UINavigationController *nav=form.navigationController;
+        return nav.topViewController!=form && nav.topViewController.viewIfLoaded.window!=nil && nav.transitionCoordinator==nil;
+    },200,^{
         UINavigationController *nav=form.navigationController;
         UITableViewController *list=(UITableViewController *)nav.topViewController;
         check([list isKindOfClass:UITableViewController.class] && [list.tableView numberOfRowsInSection:0]==1,@"saved routes appear in a browsable list");
         [list.tableView.delegate tableView:list.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
-        after(0.6,^{
+        waitFor(^BOOL{return nav.topViewController==form && form.viewIfLoaded.window!=nil && nav.transitionCoordinator==nil;},200,^{
             check(nav.topViewController==form && !enabled && starts==0,@"selecting saved route returns to form without starting");
             [button(nil,@"bld.savePlace") sendActionsForControlEvents:UIControlEventTouchUpInside];
             after(0.5,^{
