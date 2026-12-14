@@ -272,6 +272,11 @@ int main(void) {
         REQUIRE(NSThread.isMainThread, "harness runs on main thread");
         IMP sourceSimulation = class_getMethodImplementation(CLLocationSourceInformation.class,@selector(isSimulatedBySoftware));
         IMP sourceAccessory = class_getMethodImplementation(CLLocationSourceInformation.class,@selector(isProducedByAccessory));
+        IMP nativeStartBefore=class_getMethodImplementation(CLLocationManager.class,@selector(startUpdatingLocation));
+        REQUIRE(BLDInitializeNativeStartup(),"native-safe initialization succeeds");
+        REQUIRE(BLDInstalledHookCount()==0 && !BLDIsEnabled() && !BLDResumeEnabled(),"safe startup installs no injection and disables automatic restoration");
+        REQUIRE(class_getMethodImplementation(CLLocationManager.class,@selector(startUpdatingLocation))==nativeStartBefore,"safe startup leaves Core Location methods untouched");
+        BLDSetNativeUIReady(YES);
         checkStartup();
         BLDSetBackgroundEnabled(NO);BLDSetResumeEnabled(YES);
         installManagerFixtures();
@@ -534,6 +539,17 @@ int main(void) {
         BLDSetNativeUIReady(YES);REQUIRE(BLDIsEnabled(),"ready native UI restores active saved route");checkSample(currentLocation(firstManager),50,10,4,original.timestamp);
         BLDStop();BLDPrepareDeferredRestore();BLDSetNativeUIReady(YES);REQUIRE(!BLDIsEnabled(),"stopped saved route stays stopped after deferred launch");
         REQUIRE(BLDStart(@[@[@51,@11]],0,4,&error),"deferred Stop fixture starts");BLDPrepareDeferredRestore();BLDStop();BLDSetNativeUIReady(YES);REQUIRE(!BLDIsEnabled(),"Stop before restore cancels durable pending replay");
+        REQUIRE(BLDStart(@[@[@52,@12]],0,4,&error),"manual restore fixture starts");BLDSetResumeEnabled(NO);
+        REQUIRE(BLDResumeSavedSession(&error),"explicit saved replay works while auto-resume is disabled");
+        REQUIRE(!BLDResumeEnabled(),"manual resume does not arm startup restoration");BLDStop();
+        BLDSetBackgroundEnabled(NO);REQUIRE(BLDStart(@[@[@53,@13]],0,4,&error),"preexisting manager fixture starts");
+        id legacyManager=[managerClass new],legacyDelegate=[firstClass new];
+        setDelegate(legacyManager,@selector(setDelegate:),legacyDelegate);
+        deliver(legacyDelegate,legacyManager,originals);NSUInteger legacyCount=countFor(legacyDelegate,callbackCountKey);pump(1.3);
+        REQUIRE(countFor(legacyDelegate,callbackCountKey)>legacyCount,"manager already receiving before lazy hooks gains synthetic cadence");
+        REQUIRE(countFor(legacyManager,startCountKey)==0,"lazy attach does not invent a native GPS subscription");
+        invokeVoid(legacyManager,@selector(stopUpdatingLocation));legacyCount=countFor(legacyDelegate,callbackCountKey);pump(1.3);
+        REQUIRE(countFor(legacyDelegate,callbackCountKey)==legacyCount,"observed native stop ends preexisting-manager cadence");BLDStop();
         NSDictionary *result = @{
             @"status": @"passed", @"checks": @(checks),
             @"fixture": @"NSObject manager doubles and exact-name delegate classes",

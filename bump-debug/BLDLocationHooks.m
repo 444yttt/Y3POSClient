@@ -32,6 +32,8 @@ static CLLocation *(*BLDOriginalLocation)(id, SEL);
 @property(nonatomic,strong) dispatch_queue_t deliveryQueue;
 @property(nonatomic) BOOL heldContinuous;
 @property(nonatomic) BOOL continuous;
+@property(nonatomic) BOOL lifecycleObserved;
+@property(nonatomic) BOOL existingSubscription;
 @property(nonatomic) BOOL significant;
 @property(nonatomic) BOOL pending;
 @property(nonatomic) NSUInteger loopGeneration;
@@ -194,7 +196,7 @@ static void BLDUpdateBackground(CLLocationManager *manager) {
   CLLocationManager *current=weakManager;if(!current)return;
   BLDManagerState *currentState=BLDState(current,NO);if(!currentState)return;
   BOOL hold=BLDShouldHold(current),continuous=NO,release=NO;
-  @synchronized(currentState){continuous=currentState.continuous || currentState.heldContinuous;if(!hold && currentState.heldContinuous){release=!currentState.continuous;currentState.heldContinuous=NO;}}
+  @synchronized(currentState){continuous=currentState.continuous || currentState.heldContinuous || currentState.existingSubscription;if(!hold && currentState.heldContinuous){release=!currentState.continuous;currentState.heldContinuous=NO;}}
   if(release && BLDOriginalStop)BLDOriginalStop(current,@selector(stopUpdatingLocation));
   BOOL allowed=NO;
 #ifndef BLD_TEST_HOST
@@ -258,6 +260,7 @@ static void BLDReceivedLocations(id delegate, SEL selector, CLLocationManager *m
     if (manager.delegate == delegate) {
         BLDManagerState *state = BLDState(manager, YES);
         @synchronized(state) {
+            if(!state.lifecycleObserved)state.existingSubscription=YES;
             CFRunLoopRef current = CFRunLoopGetCurrent();
             dispatch_queue_t queue=BLDObservedQueue();
             if (state.deliveryRunLoop != current || state.deliveryQueue!=queue) {
@@ -296,7 +299,7 @@ static void BLDSchedule(CLLocationManager *manager, BOOL oneShot) {
     NSUInteger generation;
     @synchronized(state) {
         // Only schedule on a run loop observed delivering the app's real callback.
-        if ((!state.deliveryRunLoop && !state.deliveryQueue) || state.pending || (!oneShot && !state.continuous && !state.significant && !state.heldContinuous)) return;
+        if ((!state.deliveryRunLoop && !state.deliveryQueue) || state.pending || (!oneShot && !state.continuous && !state.significant && !state.heldContinuous && !state.existingSubscription)) return;
         state.pending = YES;
         generation = state.loopGeneration;
         queue=state.deliveryQueue;if(state.deliveryRunLoop)loop = (CFRunLoopRef)CFRetain(state.deliveryRunLoop);
@@ -310,7 +313,7 @@ static void BLDSchedule(CLLocationManager *manager, BOOL oneShot) {
         @synchronized(deliveryState) {
             if (deliveryState.loopGeneration != generation) return;
             deliveryState.pending = NO;
-            shouldDeliver = oneShot || deliveryState.continuous || deliveryState.significant || deliveryState.heldContinuous;
+            shouldDeliver = oneShot || deliveryState.continuous || deliveryState.significant || deliveryState.heldContinuous || deliveryState.existingSubscription;
         }
         CLLocationManager *currentManager = weakManager;
         if (!currentManager || !shouldDeliver) return;
@@ -349,7 +352,7 @@ static void BLDEnsureTimer(void) {
 
 static BOOL BLDConfigure(NSArray *route,NSArray *offsets,double speed,double accuracy,double elapsed,BOOL background,NSError **error) {
  NSString *reason=nil;BOOL timed=offsets!=nil;
- if(BLDInstalledCount!=2)reason=@"このバージョンの位置更新処理を確認できません。";
+ if(!BLDInstallHooks())reason=@"このバージョンの位置更新処理を確認できません。";
  else if(!route.count || route.count>(timed?BLD_TIMED_MAX_POINTS:BLD_ROUTE_MAX_POINTS) || (timed && offsets.count!=route.count) || !isfinite(speed) || speed<0 || !isfinite(accuracy) || accuracy<=0 || !isfinite(elapsed) || elapsed<0)reason=@"経路・時刻・速度・精度を確認してください。";
  if(reason){if(error)*error=[NSError errorWithDomain:@"BumpLocationDebug" code:1 userInfo:@{NSLocalizedDescriptionKey:reason}];return NO;}
  NSMutableData *pd=[NSMutableData dataWithLength:route.count*sizeof(BLDPoint)],*td=timed?[NSMutableData dataWithLength:route.count*sizeof(double)]:nil,*dd=[NSMutableData dataWithLength:route.count*sizeof(double)];
@@ -370,8 +373,9 @@ static BOOL BLDConfigure(NSArray *route,NSArray *offsets,double speed,double acc
 }
 BOOL BLDStart(NSArray *route,double speed,double accuracy,NSError **error){return BLDConfigure(route,nil,speed,accuracy,0,BLDBackgroundEnabled(),error);}
 BOOL BLDStartTimed(NSArray *route,NSArray *offsets,double accuracy,NSError **error){return BLDConfigure(route,offsets,0,accuracy,0,BLDBackgroundEnabled(),error);}
-BOOL BLDRestoreSession(NSError **error){
- if(!BLDResumeEnabled())return NO;NSDictionary *saved=[BLDPlaybackStore() load:error];if(!saved)return NO;NSDictionary *c=saved[@"configuration"];
+BOOL BLDRestoreSession(NSError **error){if(!BLDResumeEnabled())return NO;return BLDResumeSavedSession(error);}
+BOOL BLDResumeSavedSession(NSError **error){
+ NSDictionary *saved=[BLDPlaybackStore() load:error];if(!saved)return NO;NSDictionary *c=saved[@"configuration"];
  double elapsed=BLDResumeElapsed(saved[@"progress"],BLDContinuousTime(),BLDBootToken());BOOL ok=BLDConfigure(c[@"points"],c[@"offsets"],[c[@"speed"] doubleValue],[c[@"accuracy"] doubleValue],elapsed,[c[@"background"] boolValue],error);
  if(ok){BLDController *controller=BLDShared();@synchronized(controller){controller.resumed=YES;}}return ok;
 }
@@ -494,25 +498,25 @@ static BOOL BLDInstallContainerFallback(void) {
 
 static void BLDSetDelegate(id manager, SEL selector, id delegate) {
     BLDOriginalSetDelegate(manager, selector, delegate);
-    if (BLDDelegateIndex(delegate) >= 0) BLDState(manager, YES);
+    if (BLDDelegateIndex(delegate) >= 0){BLDManagerState *state=BLDState(manager,YES);@synchronized(state){state.lifecycleObserved=YES;}}
     BLDUpdateBackground(manager);
 }
 static void BLDStartUpdating(id manager, SEL selector) {
     BLDManagerState *state = BLDState(manager, YES);
-    @synchronized(state) { state.continuous = YES; }
+    @synchronized(state) { state.lifecycleObserved=YES;state.continuous = YES; }
     BLDOriginalStart(manager, selector);
     BLDUpdateBackground(manager);
 }
 static void BLDStopUpdating(id manager, SEL selector) {
     BLDManagerState *state = BLDState(manager, NO);
     BOOL hold=state && BLDShouldHold(manager);
-    if(state)@synchronized(state){hold=hold && (state.continuous || state.heldContinuous);state.continuous=NO;if(hold)state.heldContinuous=YES;}
+    if(state)@synchronized(state){hold=hold && (state.continuous || state.heldContinuous || state.existingSubscription);state.lifecycleObserved=YES;state.existingSubscription=NO;state.continuous=NO;if(hold)state.heldContinuous=YES;}
     if(!hold)BLDOriginalStop(manager,selector);
     BLDUpdateBackground(manager);
 }
 static void BLDStartSignificant(id manager, SEL selector) {
     BLDManagerState *state = BLDState(manager, YES);
-    @synchronized(state) { state.significant = YES; }
+    @synchronized(state) { state.lifecycleObserved=YES;state.significant = YES; }
     BLDOriginalSignificantStart(manager, selector);
 }
 static void BLDStopSignificant(id manager, SEL selector) {
@@ -521,6 +525,7 @@ static void BLDStopSignificant(id manager, SEL selector) {
     BLDOriginalSignificantStop(manager, selector);
 }
 static void BLDRequestLocation(id manager, SEL selector) {
+    BLDManagerState *state=BLDState(manager,YES);@synchronized(state){state.lifecycleObserved=YES;}
     BLDOriginalRequest(manager, selector);
     BLDSchedule(manager, YES);
 }
@@ -562,6 +567,7 @@ static IMP BLDReplaceManagerMethod(SEL selector, IMP replacement) {
 }
 
 BOOL BLDInstallHooks(void) {
+    @synchronized(BLDShared()){
     if (BLDInstalledCount == 2) return YES;
 #ifndef BLD_TEST_HOST
     if (!BLDIsSupportedBundleInfo(NSBundle.mainBundle.infoDictionary)) return NO;
@@ -592,23 +598,42 @@ BOOL BLDInstallHooks(void) {
 
     for (NSUInteger i = 0; i < 2; i++) {
         BLDDelegateClasses[i] = classes[i];
-        BLDOriginalCallbacks[i] = (BLDLocationCallback)method_setImplementation(methods[i], (IMP)BLDReceivedLocations);
+        BLDOriginalCallbacks[i] = (BLDLocationCallback)method_getImplementation(methods[i]);
+        method_setImplementation(methods[i], (IMP)BLDReceivedLocations);
     }
-    BLDOriginalSetDelegate = (void *)BLDReplaceManagerMethod(@selector(setDelegate:), (IMP)BLDSetDelegate);
-    BLDOriginalStart = (void *)BLDReplaceManagerMethod(@selector(startUpdatingLocation), (IMP)BLDStartUpdating);
-    BLDOriginalStop = (void *)BLDReplaceManagerMethod(@selector(stopUpdatingLocation), (IMP)BLDStopUpdating);
-    BLDOriginalSignificantStart = (void *)BLDReplaceManagerMethod(@selector(startMonitoringSignificantLocationChanges), (IMP)BLDStartSignificant);
-    BLDOriginalSignificantStop = (void *)BLDReplaceManagerMethod(@selector(stopMonitoringSignificantLocationChanges), (IMP)BLDStopSignificant);
-    BLDOriginalRequest = (void *)BLDReplaceManagerMethod(@selector(requestLocation), (IMP)BLDRequestLocation);
-    BLDOriginalLocation = (void *)BLDReplaceManagerMethod(@selector(location), (IMP)BLDCurrentLocation);
+    BLDOriginalSetDelegate=(void *)class_getMethodImplementation(CLLocationManager.class,@selector(setDelegate:));
+    BLDOriginalStart=(void *)class_getMethodImplementation(CLLocationManager.class,@selector(startUpdatingLocation));
+    BLDOriginalStop=(void *)class_getMethodImplementation(CLLocationManager.class,@selector(stopUpdatingLocation));
+    BLDOriginalSignificantStart=(void *)class_getMethodImplementation(CLLocationManager.class,@selector(startMonitoringSignificantLocationChanges));
+    BLDOriginalSignificantStop=(void *)class_getMethodImplementation(CLLocationManager.class,@selector(stopMonitoringSignificantLocationChanges));
+    BLDOriginalRequest=(void *)class_getMethodImplementation(CLLocationManager.class,@selector(requestLocation));
+    BLDOriginalLocation=(void *)class_getMethodImplementation(CLLocationManager.class,@selector(location));
+    BLDReplaceManagerMethod(@selector(setDelegate:),(IMP)BLDSetDelegate);
+    BLDReplaceManagerMethod(@selector(startUpdatingLocation),(IMP)BLDStartUpdating);
+    BLDReplaceManagerMethod(@selector(stopUpdatingLocation),(IMP)BLDStopUpdating);
+    BLDReplaceManagerMethod(@selector(startMonitoringSignificantLocationChanges),(IMP)BLDStartSignificant);
+    BLDReplaceManagerMethod(@selector(stopMonitoringSignificantLocationChanges),(IMP)BLDStopSignificant);
+    BLDReplaceManagerMethod(@selector(requestLocation),(IMP)BLDRequestLocation);
+    BLDReplaceManagerMethod(@selector(location),(IMP)BLDCurrentLocation);
     BLDInstalledCount = 2;
+    return YES;
+    }
+}
+NSUInteger BLDInstalledHookCount(void){@synchronized(BLDShared()){return BLDInstalledCount;}}
+BOOL BLDInitializeNativeStartup(void){
+#ifndef BLD_TEST_HOST
+    if(!BLDIsSupportedBundleInfo(NSBundle.mainBundle.infoDictionary) || !BLDInstallContainerFallback())return NO;
+#endif
+    // Do not read/replay saved GPS or mutate CLLocationManager during startup.
+    BLDSetResumeEnabled(NO);
+    BLDPrepareDeferredRestore();
     return YES;
 }
 
 #ifndef BLD_TEST_HOST
 __attribute__((constructor)) static void BLDInitialize(void) {
     @autoreleasepool {
-        if(BLDInstallHooks())BLDPrepareDeferredRestore();
+        BLDInitializeNativeStartup();
         dispatch_async(dispatch_get_main_queue(), ^{ BLDInstallDebugUI(); });
     }
 }

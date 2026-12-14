@@ -8,6 +8,9 @@
 
 static BOOL enabled;
 static BOOL nativeReady;
+NSUInteger BLDInstalledHookCount(void){return enabled?2:0;}
+BOOL BLDInitializeNativeStartup(void){return YES;}
+BOOL BLDResumeSavedSession(NSError **error){(void)error;return NO;}
 BOOL BLDNativeUIReady(void){return nativeReady;}
 void BLDSetNativeUIReady(BOOL ready){nativeReady=ready;}
 void BLDPrepareDeferredRestore(void){nativeReady=NO;}
@@ -242,7 +245,10 @@ static void openDebugChecks(void) {
         [toggle sendActionsForControlEvents:UIControlEventTouchUpInside];
         check(!copy.hidden,@"diagnostics can be expanded");
         [copy sendActionsForControlEvents:UIControlEventTouchUpInside];
-        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v7-ipad-onboarding"],@"diagnostic copy identifies keyboard revision");
+        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v8-native-startup"],@"diagnostic copy identifies keyboard revision");
+        NSString *diagnostics=UIPasteboard.generalPasteboard.string;
+        check([diagnostics containsString:@"BEFORE POSITION PANEL"] && [diagnostics containsString:@"CURRENT SCREEN"],@"diagnostics separate native pre-panel state from debug presentation");
+        check([diagnostics containsString:@"owner=debug"] && [diagnostics containsString:@"owner=native"] && [diagnostics containsString:@"installedHooks="],@"diagnostics label debug controllers and startup hook state");
         [toggle sendActionsForControlEvents:UIControlEventTouchUpInside];
         UITextView *coordinates=(UITextView *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqualToString:@"bld.coordinates"];});
         UITextField *speed=(UITextField *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqualToString:@"bld.speed"];});
@@ -250,14 +256,14 @@ static void openDebugChecks(void) {
         check(coordinates && speed && accuracy,@"all input fields are accessible");
         NSString *originalCoordinates=coordinates.text;
         UISwitch *visible=(UISwitch *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqual:@"bld.controlsVisible"];});
-        UISwitch *resume=(UISwitch *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqual:@"bld.resumeEnabled"];});
-        check(visible && resume && resume.on,@"visibility and resume controls are exposed");
+        UIButton *resume=(UIButton *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqual:@"bld.resumeSaved"];});
+        check(visible && resume,@"visibility and explicit saved-resume controls are exposed");
         visible.on=NO;[visible sendActionsForControlEvents:UIControlEventValueChanged];
         check(![NSUserDefaults.standardUserDefaults boolForKey:@"bld.controlsVisible"],@"overlay visibility preference persists");
         UILongPressGestureRecognizer *entry=nil;for(UIGestureRecognizer *g in hostWindow.gestureRecognizers)if([g isKindOfClass:UILongPressGestureRecognizer.class] && ((UILongPressGestureRecognizer *)g).numberOfTouchesRequired==2)entry=(id)g;
         check(entry && !entry.cancelsTouchesInView,@"two-finger hidden settings entry is attached without cancelling app touches");
         visible.on=YES;[visible sendActionsForControlEvents:UIControlEventValueChanged];
-        resume.on=NO;[resume sendActionsForControlEvents:UIControlEventValueChanged];check(!BLDResumeEnabled(),@"resume can be disabled");resume.on=YES;[resume sendActionsForControlEvents:UIControlEventValueChanged];
+        check(!find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqual:@"bld.resumeEnabled"]; }),@"recovery UI cannot silently arm startup replay");
         libraryChecks(form, ^{
         [coordinates becomeFirstResponder];
         after(0.8, ^{

@@ -7,6 +7,7 @@
 
 static CGRect BLDLastKeyboardFrame;
 static BOOL BLDKeyboardVisible;
+static NSString *BLDPrePanelDiagnostics;
 static void BLDAppendNativeControls(UIView *view, UIWindow *window, NSMutableArray<NSString *> *lines, NSUInteger *visited, NSUInteger *recorded) {
     if (!view || *visited >= 150 || *recorded >= 24) return;
     (*visited)++;
@@ -33,8 +34,23 @@ static BOOL BLDHasOnboardingView(UIView *view,UIWindow *window,NSUInteger *budge
     for(UIView *child in view.subviews)if(BLDHasOnboardingView(child,window,budget))return YES;
     return NO;
 }
-static NSString *BLDScreenDiagnostics(void) {
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v7-ipad-onboarding"];
+static BOOL BLDOwnController(UIViewController *controller){
+    if([NSStringFromClass(controller.class) hasPrefix:@"BLD"])return YES;
+    if([controller isKindOfClass:UINavigationController.class])return [NSStringFromClass(((UINavigationController *)controller).topViewController.class) hasPrefix:@"BLD"];
+    return NO;
+}
+static void BLDAppendControllers(UIViewController *controller,UIWindow *window,NSMutableArray *lines,NSMutableSet *seen,NSUInteger depth){
+    if(!controller || depth>12 || seen.count>=64)return;
+    NSValue *key=[NSValue valueWithNonretainedObject:controller];if([seen containsObject:key])return;[seen addObject:key];
+    UIView *view=controller.viewIfLoaded;BOOL own=BLDOwnController(controller);
+    [lines addObject:[NSString stringWithFormat:@"vc[%lu] owner=%@ class=%@ loaded=%d attached=%d view=%@ hidden=%d alpha=%.2f frame=%@ children=%lu",(unsigned long)depth,own?@"debug":@"native",NSStringFromClass(controller.class),controller.isViewLoaded,view.window==window,view?NSStringFromClass(view.class):@"none",view.hidden,(double)view.alpha,NSStringFromCGRect(view?view.frame:CGRectZero),(unsigned long)controller.children.count]];
+    if(!own && view){NSUInteger visited=0,recorded=0;BLDAppendNativeControls(view,window,lines,&visited,&recorded);}
+    if(!own)for(UIViewController *child in controller.children)BLDAppendControllers(child,window,lines,seen,depth+1);
+    if(controller.presentedViewController)BLDAppendControllers(controller.presentedViewController,window,lines,seen,depth+1);
+}
+static NSString *BLDRawScreenDiagnostics(void) {
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v8-native-startup"];
+    [lines addObject:[NSString stringWithFormat:@"feedEnabled=%d uiReady=%d installedHooks=%lu autoResume=%d",BLDIsEnabled(),BLDNativeUIReady(),(unsigned long)BLDInstalledHookCount(),BLDResumeEnabled()]];
     [lines addObject:[NSString stringWithFormat:@"appState=%ld keyboardVisible=%d lastKeyboard=%@", (long)UIApplication.sharedApplication.applicationState, BLDKeyboardVisible, NSStringFromCGRect(BLDLastKeyboardFrame)]];
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
@@ -49,12 +65,16 @@ static NSString *BLDScreenDiagnostics(void) {
                 (unsigned long)root.childViewControllers.count,
                 root.presentedViewController ? NSStringFromClass(root.presentedViewController.class) : @"none"]];
             if (window.windowLevel == UIWindowLevelNormal && view) {
-                NSUInteger visited=0,recorded=0;
-                BLDAppendNativeControls(view,window,lines,&visited,&recorded);
+                BLDAppendControllers(root,window,lines,[NSMutableSet set],0);
             }
         }
     }
     return [lines componentsJoinedByString:@"\n"];
+}
+
+static NSString *BLDScreenDiagnostics(void){
+    NSString *current=BLDRawScreenDiagnostics();
+    return BLDPrePanelDiagnostics?[NSString stringWithFormat:@"BEFORE POSITION PANEL\n%@\nCURRENT SCREEN\n%@",BLDPrePanelDiagnostics,current]:current;
 }
 
 @interface BLDStopsController : UITableViewController
@@ -270,10 +290,8 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     self.controlsSwitch=[UISwitch new];self.controlsSwitch.accessibilityIdentifier=@"bld.controlsVisible";id visible=[NSUserDefaults.standardUserDefaults objectForKey:@"bld.controlsVisible"];self.controlsSwitch.on=visible?[visible boolValue]:YES;
     [self.controlsSwitch addTarget:self action:@selector(visibilityChangedAction) forControlEvents:UIControlEventValueChanged];[visibleRow addArrangedSubview:self.controlsSwitch];[stack addArrangedSubview:visibleRow];
     [stack addArrangedSubview:BLDLabel(@"非表示でも注入は続きます。アプリ画面を2本指で長押しすると設定を開けます。標準の設定画面がある場合は「位置設定」からも開けます。",UIFontTextStyleFootnote)];
-    UIStackView *resumeRow=[[UIStackView alloc] init];resumeRow.axis=UILayoutConstraintAxisHorizontal;resumeRow.alignment=UIStackViewAlignmentCenter;resumeRow.spacing=12;
-    [resumeRow addArrangedSubview:BLDLabel(@"再起動後に前の経路を再開",UIFontTextStyleBody)];self.resumeSwitch=[UISwitch new];self.resumeSwitch.accessibilityIdentifier=@"bld.resumeEnabled";self.resumeSwitch.on=BLDResumeEnabled();
-    [self.resumeSwitch addTarget:self action:@selector(resumeChanged) forControlEvents:UIControlEventValueChanged];[resumeRow addArrangedSubview:self.resumeSwitch];[stack addArrangedSubview:resumeRow];
-    [stack addArrangedSubview:BLDLabel(@"初期設定中は注入せず、画面の準備ができてから経路を再開します。動作中の経路・経過位置を保存します。同じ端末起動中は停止中の経過時間も反映し、端末再起動後は直前の保存位置から再開します。iOSがアプリを実行しない間の注入はできません。",UIFontTextStyleFootnote)];
+    UIButton *resumeSaved=[UIButton buttonWithType:UIButtonTypeSystem];resumeSaved.configuration=[UIButtonConfiguration tintedButtonConfiguration];[resumeSaved setTitle:@"保存した再生を再開" forState:UIControlStateNormal];resumeSaved.accessibilityIdentifier=@"bld.resumeSaved";[resumeSaved addTarget:self action:@selector(resumeSavedSession) forControlEvents:UIControlEventTouchUpInside];[stack addArrangedSubview:resumeSaved];
+    [stack addArrangedSubview:BLDLabel(@"この復旧版は起動時に自動注入しません。Bumpの初期設定を終えてから「開始・更新」または「保存した再生を再開」を押してください。経路・履歴は削除しません。",UIFontTextStyleFootnote)];
 
     BLDSetBackgroundEnabled(self.backgroundSwitch.on);
     [stack addArrangedSubview:BLDLabel(@"位置情報の許可があり、iOSがバックグラウンド動作を認めている間に継続します。強制終了・iOSによる停止後の常駐は保証できません。",UIFontTextStyleFootnote)];
@@ -455,7 +473,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
 }
 - (void)textViewDidChange:(UITextView *)textView { (void)textView;self.timeline=nil;self.playbackMode.selectedSegmentIndex=0;[self refreshRouteSummary];[self draftChanged]; }
 - (void)visibilityChangedAction {BOOL visible=self.controlsSwitch.on;[NSUserDefaults.standardUserDefaults setBool:visible forKey:@"bld.controlsVisible"];if(self.visibilityChanged)self.visibilityChanged(visible);}
-- (void)resumeChanged {BLDSetResumeEnabled(self.resumeSwitch.on);}
+- (void)resumeSavedSession {NSError *error=nil;[self dismissKeyboard];if(!BLDResumeSavedSession(&error)){[self showError:error.localizedDescription?:@"再開できる保存済みの再生がありません。"];return;}[self refreshStatus];}
 - (void)backgroundChanged { BLDSetBackgroundEnabled(self.backgroundSwitch.on);[self rememberFields];[self refreshStatus]; }
 - (BOOL)readNumbersSpeed:(double *)speed accuracy:(double *)accuracy {
     if(self.playbackMode.selectedSegmentIndex==1)*speed=0;
@@ -837,6 +855,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     UIViewController *presenter = [self presenter];
     if (!presenter || !presenter.isViewLoaded || presenter.viewIfLoaded.window != self.window ||
         presenter.isBeingPresented || presenter.isBeingDismissed || presenter.transitionCoordinator || [presenter isKindOfClass:UIAlertController.class]) return;
+    BLDPrePanelDiagnostics=[BLDRawScreenDiagnostics() copy];
     [self.window endEditing:YES];
     BLDFormController *form = [[BLDFormController alloc] init];
     form.initialCoordinates = self.coordinatesText;
