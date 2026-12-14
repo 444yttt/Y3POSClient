@@ -35,8 +35,12 @@ static BOOL BLDHasOnboardingView(UIView *view,UIWindow *window,NSUInteger *budge
     return NO;
 }
 static BOOL BLDOwnController(UIViewController *controller){
-    if([NSStringFromClass(controller.class) hasPrefix:@"BLD"])return YES;
-    if([controller isKindOfClass:UINavigationController.class])return [NSStringFromClass(((UINavigationController *)controller).topViewController.class) hasPrefix:@"BLD"];
+    NSArray *owned=@[@"BLDFormController",@"BLDLibraryController",@"BLDStopsController"];
+    if([owned containsObject:NSStringFromClass(controller.class)])return YES;
+    if([controller isKindOfClass:UINavigationController.class]){
+        for(UIViewController *child in ((UINavigationController *)controller).viewControllers)
+            if([owned containsObject:NSStringFromClass(child.class)])return YES;
+    }
     return NO;
 }
 static void BLDAppendControllers(UIViewController *controller,UIWindow *window,NSMutableArray *lines,NSMutableSet *seen,NSUInteger depth){
