@@ -408,8 +408,8 @@ static void ageContinuationChecks(dispatch_block_t completion) {
         [navigation setViewControllers:@[] animated:NO];
         BLDRefreshOnboardingControls(hostWindow,NO);
         check(button(nil,@"bld.confirmNativeAge")==nil,@"empty native navigation does not retain a stale age action during teardown");
-        trace=[BLDOnboardingDiagnostics() componentsJoinedByString:@"\n"];
-        check([trace containsString:@"nav.set count=0"],@"native empty-stack transition is recorded without changing it");
+        NSString *navigationTrace=[BLDOnboardingDiagnostics() componentsJoinedByString:@"\n"];
+        check([navigationTrace containsString:@"nav.set count=0"],@"native empty-stack transition is recorded without changing it");
         after(1.2,^{
             check(!BLDHasNativeContent(hostWindow) && !BLDNativeUIReady(),@"settled empty native stack has no ready content and keeps replay pending");
             UILabel *content=[[UILabel alloc] initWithFrame:CGRectMake(20,100,250,80)];content.text=@"Direct native content";[navigation.view addSubview:content];
