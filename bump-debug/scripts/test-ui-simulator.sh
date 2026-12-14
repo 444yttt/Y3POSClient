@@ -4,6 +4,8 @@ umask 077
 [[ "$(uname -s)" == Darwin ]] || { echo 'macOS required for UIKit regression host' >&2; exit 1; }
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 test_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bump-ui.XXXXXX")"
+form_factor="${1:-iphone}"
+[[ "$form_factor" == iphone || "$form_factor" == ipad || "$form_factor" == ipad-compat ]] || exit 1
 device_id=""
 cleanup() {
   if [[ -n "$device_id" ]]; then
@@ -17,7 +19,7 @@ mkdir -p "$project_dir/output"
 xcrun simctl list runtimes --json > "$test_dir/runtimes.json"
 xcrun simctl list devicetypes --json > "$test_dir/types.json"
 sdk_version="$(xcrun --sdk iphonesimulator --show-sdk-version)"
-python3 - "$test_dir" "$sdk_version" <<'PY'
+python3 - "$test_dir" "$sdk_version" "$form_factor" <<'PY'
 import json,sys
 from pathlib import Path
 p=Path(sys.argv[1])
@@ -29,17 +31,18 @@ matching=[v for v in r if int(v['version'].split('.')[0])==sdk_major]
 if matching:r=matching
 print('UIKit test runtime:',r[-1]['identifier'],'SDK:',sys.argv[2])
 t=json.loads((p/'types.json').read_text())['devicetypes']
-choices=[x for x in t if x['identifier'] in ('com.apple.CoreSimulator.SimDeviceType.iPhone-16','com.apple.CoreSimulator.SimDeviceType.iPhone-15')]
-assert choices,'No supported iPhone simulator type'
+choices=[x for x in t if '.iPad-' in x['identifier']] if sys.argv[3].startswith('ipad') else [x for x in t if x['identifier'] in ('com.apple.CoreSimulator.SimDeviceType.iPhone-16','com.apple.CoreSimulator.SimDeviceType.iPhone-15')]
+assert choices,'No supported simulator type'
+print('UI form factor:',sys.argv[3],choices[0]['identifier'])
 (p/'runtime').write_text(r[-1]['identifier']);(p/'type').write_text(choices[0]['identifier'])
 PY
 device_id="$(xcrun simctl create BumpUIRegression "$(cat "$test_dir/type")" "$(cat "$test_dir/runtime")")"
 defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
 app="$test_dir/BLDUIHost.app"
 mkdir -p "$app"
-python3 - "$app/Info.plist" <<'PY'
+python3 - "$app/Info.plist" "$form_factor" <<'PY'
 import plistlib,sys
-p={'CFBundleIdentifier':'com.ayato.bumpdebug.uitests','CFBundleExecutable':'BLDUIHost','CFBundleName':'Bump UI Regression','CFBundleVersion':'1','CFBundleShortVersionString':'1.0','CFBundlePackageType':'APPL','CFBundleSupportedPlatforms':['iPhoneSimulator'],'MinimumOSVersion':'16.0','UIDeviceFamily':[1,2],'UISupportedInterfaceOrientations':['UIInterfaceOrientationPortrait'],'UILaunchScreen':{},'UIApplicationSceneManifest':{'UIApplicationSupportsMultipleScenes':False,'UISceneConfigurations':{'UIWindowSceneSessionRoleApplication':[{'UISceneConfigurationName':'Tests','UISceneDelegateClassName':'BLDTestScene'}]}}}
+p={'CFBundleIdentifier':'com.ayato.bumpdebug.uitests','CFBundleExecutable':'BLDUIHost','CFBundleName':'Bump UI Regression','CFBundleVersion':'1','CFBundleShortVersionString':'1.0','CFBundlePackageType':'APPL','CFBundleSupportedPlatforms':['iPhoneSimulator'],'MinimumOSVersion':'16.0','UIDeviceFamily':([1] if sys.argv[2]=='ipad-compat' else [1,2]),'UISupportedInterfaceOrientations':['UIInterfaceOrientationPortrait'],'UILaunchScreen':{},'UIApplicationSceneManifest':{'UIApplicationSupportsMultipleScenes':False,'UISceneConfigurations':{'UIWindowSceneSessionRoleApplication':[{'UISceneConfigurationName':'Tests','UISceneDelegateClassName':'BLDTestScene'}]}}}
 with open(sys.argv[1],'wb') as f:plistlib.dump(p,f)
 PY
 sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"

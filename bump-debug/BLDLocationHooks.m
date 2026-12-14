@@ -108,6 +108,8 @@ BOOL BLDBackgroundPolicyApply(id object,BOOL enabled,BOOL locationModeAllowed) {
 @property(nonatomic,strong) NSDictionary *sessionConfiguration;
 @property(nonatomic,copy) NSString *sessionError;
 @property(nonatomic) BOOL resumed;
+@property(nonatomic) BOOL nativeUIReady;
+@property(nonatomic) BOOL restorePending;
 @end
 @implementation BLDController
 @end
@@ -119,6 +121,9 @@ static BLDController *BLDShared(void) {
         controller = [BLDController new];
         controller.managers = [NSHashTable weakObjectsHashTable];
         controller.backgroundEnabled = YES;
+#ifdef BLD_TEST_HOST
+        controller.nativeUIReady = YES;
+#endif
     });
     return controller;
 }
@@ -177,7 +182,7 @@ static BLDManagerState *BLDState(CLLocationManager *manager, BOOL create) {
 
 static BOOL BLDShouldHold(CLLocationManager *manager) {
  BLDController *c=BLDShared();BOOL active;@synchronized(c){active=c->enabled && c.backgroundEnabled;}
- return active && BLDDelegateIndex(manager.delegate)>=0;
+ return active && BLDNativeUIReady() && BLDDelegateIndex(manager.delegate)>=0;
 }
 static void BLDUpdateBackground(CLLocationManager *manager) {
  BLDManagerState *state=BLDState(manager,NO);if(!state)return;
@@ -229,7 +234,7 @@ static CLLocation *BLDSampledLocation(NSDate *timestamp, NSUInteger generation) 
     BLDSample sample;
     double accuracy;
     @synchronized(controller) {
-        if (!controller->enabled || controller->generation != generation) return nil;
+        if (!controller->enabled || !controller.nativeUIReady || controller->generation != generation) return nil;
         double age = timestamp ? MIN(0.0, timestamp.timeIntervalSinceNow) : 0.0;
         double elapsed = MAX(0.0, BLDContinuousTime() - controller->startedAt + age);
         BOOL ok=controller.timedPoints ? BLDTimedRouteSample(controller.timedPoints.bytes,controller.timedOffsets.bytes,controller.timedOffsets.length/sizeof(double),elapsed,&sample) : BLDRouteSample(controller->points, controller->count, controller->speed, elapsed, &sample);
@@ -268,7 +273,7 @@ static void BLDReceivedLocations(id delegate, SEL selector, CLLocationManager *m
     }
     NSUInteger generation;
     @synchronized(controller) { generation = controller->generation; }
-    if (!BLDIsEnabled() || !locations.count) {
+    if (!BLDIsEnabled() || !BLDNativeUIReady() || !locations.count) {
         BLDOriginalCallbacks[index](delegate, selector, manager, locations);
         return;
     }
@@ -282,7 +287,7 @@ static void BLDReceivedLocations(id delegate, SEL selector, CLLocationManager *m
 }
 
 static void BLDSchedule(CLLocationManager *manager, BOOL oneShot) {
-    if (BLDDelegateIndex(manager.delegate) < 0 || !BLDIsEnabled()) return;
+    if (BLDDelegateIndex(manager.delegate) < 0 || !BLDIsEnabled() || !BLDNativeUIReady()) return;
     BLDController *controller = BLDShared();
     NSUInteger injectionGeneration;
     @synchronized(controller) { injectionGeneration = controller->generation; }
@@ -331,7 +336,7 @@ static void BLDEnsureTimer(void) {
         timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_queue_create("com.ayato.bumpdebug.feed",DISPATCH_QUEUE_SERIAL));
         dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, NSEC_PER_SEC / 10);
         dispatch_source_set_event_handler(timer, ^{
-            if (!BLDIsEnabled()) return;
+            if (!BLDIsEnabled() || !BLDNativeUIReady()) return;
             BLDController *controller = BLDShared();
             NSArray *managers;
             @synchronized(controller) { managers = controller.managers.allObjects; }
@@ -359,7 +364,7 @@ static BOOL BLDConfigure(NSArray *route,NSArray *offsets,double speed,double acc
  double now=BLDContinuousTime();NSDictionary *progress=@{@"id":config[@"id"],@"active":@YES,@"elapsed":@(elapsed),@"continuous":@(now),@"boot":BLDBootToken()};
  @synchronized(BLDPlaybackStore()){
  if(![BLDPlaybackStore() saveConfiguration:config error:error] || ![BLDPlaybackStore() saveProgress:progress error:error])return NO;
- BLDController *c=BLDShared();@synchronized(c){c.timedPoints=timed?[pd copy]:nil;c.timedOffsets=[td copy];c.timedDistances=timed?[dd copy]:nil;if(!timed)memcpy(c->points,points,pd.length);c->count=route.count;c->speed=speed;c->accuracy=accuracy;c->startedAt=now-elapsed;c.stoppedElapsed=elapsed;c.sessionConfiguration=[config copy];c.backgroundEnabled=background;c.sessionError=nil;c->generation++;c->enabled=YES;}
+ BLDController *c=BLDShared();@synchronized(c){c.timedPoints=timed?[pd copy]:nil;c.timedOffsets=[td copy];c.timedDistances=timed?[dd copy]:nil;if(!timed)memcpy(c->points,points,pd.length);c->count=route.count;c->speed=speed;c->accuracy=accuracy;c->startedAt=now-elapsed;c.stoppedElapsed=elapsed;c.sessionConfiguration=[config copy];c.backgroundEnabled=background;c.sessionError=nil;c.restorePending=NO;c->generation++;c->enabled=YES;}
  }
  BLDController *current=BLDShared();BLDEnsureTimer();NSArray *managers;@synchronized(current){managers=current.managers.allObjects;}for(CLLocationManager *manager in managers)BLDUpdateBackground(manager);return YES;
 }
@@ -385,10 +390,34 @@ static NSString *BLDTimedStatus(void) {
 }
 
 void BLDStop(void) {
-    BLDController *controller = BLDShared();
-    NSArray *managers;
-    @synchronized(controller) { if(controller->enabled)controller.stoppedElapsed=MAX(0,BLDContinuousTime()-controller->startedAt);controller->enabled = NO; controller->generation++; managers=controller.managers.allObjects; }
-    BLDCheckpoint(NO);
+    BLDController *controller = BLDShared();NSArray *managers;BOOL hasConfiguration;
+    @synchronized(BLDPlaybackStore()) {
+        @synchronized(controller) {
+            if(controller->enabled)controller.stoppedElapsed=MAX(0,BLDContinuousTime()-controller->startedAt);
+            controller->enabled=NO;controller.restorePending=NO;controller->generation++;
+            managers=controller.managers.allObjects;hasConfiguration=controller.sessionConfiguration!=nil;
+        }
+        if(hasConfiguration)BLDCheckpoint(NO);
+        else {
+            // Stop must cancel a saved session even before deferred restore runs.
+            NSError *error=nil;NSDictionary *saved=[BLDPlaybackStore() load:&error];
+            if(saved){NSMutableDictionary *progress=[saved[@"progress"] mutableCopy];progress[@"active"]=@NO;[BLDPlaybackStore() saveProgress:progress error:&error];}
+            if(error)@synchronized(controller){controller.sessionError=error.localizedDescription;}
+        }
+    }
+    for(CLLocationManager *manager in managers)BLDUpdateBackground(manager);
+}
+
+BOOL BLDNativeUIReady(void){BLDController *c=BLDShared();@synchronized(c){return c.nativeUIReady;}}
+void BLDPrepareDeferredRestore(void){
+    BLDController *c=BLDShared();@synchronized(c){c.nativeUIReady=NO;c.restorePending=BLDResumeEnabled();c->enabled=NO;c->generation++;c.sessionConfiguration=nil;}
+}
+void BLDSetNativeUIReady(BOOL ready){
+    BLDController *c=BLDShared();NSArray *managers;BOOL restore;
+    @synchronized(BLDPlaybackStore()){
+        @synchronized(c){if(c.nativeUIReady==ready)return;c.nativeUIReady=ready;c->generation++;managers=c.managers.allObjects;restore=ready && c.restorePending;c.restorePending=ready?NO:c.restorePending;}
+        if(restore){NSError *error=nil;BLDRestoreSession(&error);if(error)@synchronized(c){c.sessionError=error.localizedDescription;}}
+    }
     for(CLLocationManager *manager in managers)BLDUpdateBackground(manager);
 }
 
@@ -410,7 +439,7 @@ NSString *BLDStatusText(void) {
     NSArray *registered;@synchronized(controller){registered=controller.managers.allObjects;}
     for(CLLocationManager *manager in registered)if(BLDDelegateIndex(manager.delegate)>=0)managers++;
     NSString *base=[NSString stringWithFormat:@"位置情報の置換：%@\n対象フック：%lu/2　位置取得：%lu\n更新の受信：%lu　注入：%lu（定期：%lu）\nBump内部への合成入力です。システム全体の位置や、Core Locationの出所判定の実装は書き換えません。\n背景継続：%@（位置情報の許可・iOSの稼働が必要）",
-        on ? @"ON" : @"OFF", (unsigned long)BLDInstalledCount, (unsigned long)managers,
+        on ? (BLDNativeUIReady()?@"ON":@"待機（初期設定中）") : @"OFF", (unsigned long)BLDInstalledCount, (unsigned long)managers,
         (unsigned long)received, (unsigned long)injected, (unsigned long)synthetic, BLDBackgroundEnabled() ? @"有効" : @"無効"];
     NSString *extra;@synchronized(controller){extra=controller.sessionError?[NSString stringWithFormat:@"\n再開保存エラー：%@",controller.sessionError]:@"";}
     return [[base stringByAppendingString:BLDTimedStatus()] stringByAppendingFormat:@"\n再起動時の再開：%@%@",BLDResumeEnabled()?@"ON":@"OFF",extra];
@@ -496,7 +525,7 @@ static void BLDRequestLocation(id manager, SEL selector) {
     BLDSchedule(manager, YES);
 }
 static CLLocation *BLDCurrentLocation(id manager, SEL selector) {
-    if(BLDDelegateIndex([manager delegate])<0 || !BLDIsEnabled())return BLDOriginalLocation(manager,selector);
+    if(BLDDelegateIndex([manager delegate])<0 || !BLDIsEnabled() || !BLDNativeUIReady())return BLDOriginalLocation(manager,selector);
     BLDController *controller=BLDShared();NSUInteger generation;@synchronized(controller){generation=controller->generation;}
     CLLocation *replacement=BLDSampledLocation(nil,generation);
     if(!replacement)return nil;
@@ -579,7 +608,7 @@ BOOL BLDInstallHooks(void) {
 #ifndef BLD_TEST_HOST
 __attribute__((constructor)) static void BLDInitialize(void) {
     @autoreleasepool {
-        if(BLDInstallHooks()){NSError *error=nil;BLDRestoreSession(&error);if(error){BLDController *c=BLDShared();@synchronized(c){c.sessionError=error.localizedDescription;}}}
+        if(BLDInstallHooks())BLDPrepareDeferredRestore();
         dispatch_async(dispatch_get_main_queue(), ^{ BLDInstallDebugUI(); });
     }
 }

@@ -34,8 +34,6 @@ jobs:
         run: bash scripts/test-library-macos.sh
       - name: Build ARM64 iOS library
         run: bash scripts/ci-native.sh
-      - name: Exercise UIKit controls without taking over app windows
-        run: bash scripts/test-ui-simulator.sh
       - if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -45,9 +43,36 @@ jobs:
             bump-debug/output/SHA256SUMS
             bump-debug/output/hook-tests.json
             bump-debug/output/library-tests.json
+            bump-debug/output/session-tests.json
             bump-debug/output/ui-tests.json
             bump-debug/output/ui-host.png
             bump-debug/output/ui-in-app.png
             bump-debug/output/ui-host.log
+          retention-days: 7
+          if-no-files-found: error
+  ui:
+    needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [iphone, ipad, ipad-compat]
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    defaults:
+      run:
+        working-directory: bump-debug
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exercise native onboarding and overlay lifecycle
+        run: bash scripts/test-ui-simulator.sh ${{ matrix.device }}
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: BumpLocationDebug-ui-${{ matrix.device }}-${{ github.sha }}
+          path: bump-debug/output/
           retention-days: 7
           if-no-files-found: error

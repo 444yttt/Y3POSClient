@@ -25,8 +25,16 @@ static void BLDAppendNativeControls(UIView *view, UIWindow *window, NSMutableArr
     }
     for (UIView *child in view.subviews) BLDAppendNativeControls(child,window,lines,visited,recorded);
 }
+static BOOL BLDHasOnboardingView(UIView *view,UIWindow *window,NSUInteger *budget) {
+    if(!view || !*budget || view.hidden || view.alpha<=0.01 || view.window!=window)return NO;
+    (*budget)--;
+    if(CGRectIsEmpty(CGRectIntersection([view convertRect:view.bounds toView:window],window.bounds)))return NO;
+    if([NSStringFromClass(view.class) containsString:@"Onboarding"])return YES;
+    for(UIView *child in view.subviews)if(BLDHasOnboardingView(child,window,budget))return YES;
+    return NO;
+}
 static NSString *BLDScreenDiagnostics(void) {
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v6-resume-hidden"];
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v7-ipad-onboarding"];
     [lines addObject:[NSString stringWithFormat:@"appState=%ld keyboardVisible=%d lastKeyboard=%@", (long)UIApplication.sharedApplication.applicationState, BLDKeyboardVisible, NSStringFromCGRect(BLDLastKeyboardFrame)]];
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
@@ -265,7 +273,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     UIStackView *resumeRow=[[UIStackView alloc] init];resumeRow.axis=UILayoutConstraintAxisHorizontal;resumeRow.alignment=UIStackViewAlignmentCenter;resumeRow.spacing=12;
     [resumeRow addArrangedSubview:BLDLabel(@"再起動後に前の経路を再開",UIFontTextStyleBody)];self.resumeSwitch=[UISwitch new];self.resumeSwitch.accessibilityIdentifier=@"bld.resumeEnabled";self.resumeSwitch.on=BLDResumeEnabled();
     [self.resumeSwitch addTarget:self action:@selector(resumeChanged) forControlEvents:UIControlEventValueChanged];[resumeRow addArrangedSubview:self.resumeSwitch];[stack addArrangedSubview:resumeRow];
-    [stack addArrangedSubview:BLDLabel(@"動作中の経路・経過位置を保存します。同じ端末起動中は停止中の経過時間も反映し、端末再起動後は直前の保存位置から再開します。iOSがアプリを実行しない間の注入はできません。",UIFontTextStyleFootnote)];
+    [stack addArrangedSubview:BLDLabel(@"初期設定中は注入せず、画面の準備ができてから経路を再開します。動作中の経路・経過位置を保存します。同じ端末起動中は停止中の経過時間も反映し、端末再起動後は直前の保存位置から再開します。iOSがアプリを実行しない間の注入はできません。",UIFontTextStyleFootnote)];
 
     BLDSetBackgroundEnabled(self.backgroundSwitch.on);
     [stack addArrangedSubview:BLDLabel(@"位置情報の許可があり、iOSがバックグラウンド動作を認めている間に継続します。強制終了・iOSによる停止後の常駐は保証できません。",UIFontTextStyleFootnote)];
@@ -599,6 +607,9 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
 @property(nonatomic,weak) UIView *hiddenAccessibilityView;
 @property(nonatomic,strong) UIBarButtonItem *settingsEntry;
 @property(nonatomic,weak) UINavigationItem *settingsItem;
+@property(nonatomic,weak) UIViewController *stableRoot;
+@property(nonatomic) NSTimeInterval readySince;
+@property(nonatomic) BOOL closing;
 @property(nonatomic, strong) NSArray<NSLayoutConstraint *> *buttonConstraints;
 @property(nonatomic, strong) NSLayoutConstraint *buttonTop;
 @property(nonatomic, strong) NSLayoutConstraint *buttonTrailing;
@@ -662,7 +673,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
             [self.debugButton removeFromSuperview];
             [self.appKeyboardButton removeFromSuperview];
             [self.hiddenEntry.view removeGestureRecognizer:self.hiddenEntry];self.hiddenEntry=nil;
-            self.window = nil;
+            self.window = nil;self.stableRoot=nil;self.readySince=0;BLDSetNativeUIReady(NO);
         }
         [self refresh];
     });
@@ -687,7 +698,11 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
 - (void)refresh {
     UIWindow *window = [self readyAppWindow];
     if (!window) { self.debugButton.hidden = YES; self.appKeyboardButton.hidden = YES; return; }
-    if (self.navigation && !self.navigation.presentingViewController) {
+    NSUInteger budget=400;
+    BOOL onboarding=BLDHasOnboardingView(window.rootViewController.viewIfLoaded,window,&budget);
+    if(onboarding || self.stableRoot!=window.rootViewController){self.stableRoot=window.rootViewController;self.readySince=0;BLDSetNativeUIReady(NO);}
+    if(!onboarding){if(!self.readySince)self.readySince=NSProcessInfo.processInfo.systemUptime;else if(NSProcessInfo.processInfo.systemUptime-self.readySince>=1)BLDSetNativeUIReady(YES);}
+    if (self.navigation && !self.navigation.presentingViewController && !self.navigation.isBeingPresented && !self.closing) {
         [self.form rememberFields]; self.navigation = nil; self.form = nil;
     }
     if (self.window != window) {
@@ -765,7 +780,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     [self updateSettingsEntry];
     BOOL active = BLDIsEnabled();
     UIButtonConfiguration *configuration = [UIButtonConfiguration filledButtonConfiguration];
-    configuration.title = active ? @"位置注入 ON" : @"位置テスト";
+    configuration.title = active ? (BLDNativeUIReady()?@"位置注入 ON":@"位置注入 待機") : @"位置テスト";
     configuration.baseBackgroundColor = active ? UIColor.systemOrangeColor : UIColor.systemIndigoColor;
     configuration.baseForegroundColor = UIColor.whiteColor;
     configuration.contentInsets = NSDirectionalEdgeInsetsMake(10, 14, 10, 14);
@@ -819,10 +834,10 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
 }
 - (void)open {
     if (self.navigation) return;
-    [self.window endEditing:YES];
     UIViewController *presenter = [self presenter];
     if (!presenter || !presenter.isViewLoaded || presenter.viewIfLoaded.window != self.window ||
-        presenter.isBeingPresented || presenter.isBeingDismissed || [presenter isKindOfClass:UIAlertController.class]) return;
+        presenter.isBeingPresented || presenter.isBeingDismissed || presenter.transitionCoordinator || [presenter isKindOfClass:UIAlertController.class]) return;
+    [self.window endEditing:YES];
     BLDFormController *form = [[BLDFormController alloc] init];
     form.initialCoordinates = self.coordinatesText;
     form.initialSpeed = self.speedText;
@@ -836,20 +851,26 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     };
     self.form = form;
     self.navigation = [[UINavigationController alloc] initWithRootViewController:form];
-    self.navigation.modalPresentationStyle = UIModalPresentationPageSheet;
-    self.navigation.sheetPresentationController.detents = @[UISheetPresentationControllerDetent.largeDetent];
-    self.navigation.sheetPresentationController.prefersGrabberVisible = YES;
+    // Do not dim/transform Bump's iPhone compatibility surface on iPad or
+    // send native onboarding another disappearance/appearance cycle.
+    self.navigation.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    self.navigation.view.backgroundColor=UIColor.systemBackgroundColor;
     self.navigation.presentationController.delegate = self;
     self.debugButton.hidden = YES;
-    [presenter presentViewController:self.navigation animated:YES completion:nil];
+    UINavigationController *navigation=self.navigation;
+    [presenter presentViewController:navigation animated:NO completion:^{[weakSelf refresh];}];
+    if(!navigation.presentingViewController && !navigation.isBeingPresented){self.navigation=nil;self.form=nil;[self refresh];}
 }
 - (void)closeAnimated:(BOOL)animated {
     UINavigationController *navigation = self.navigation;
-    if (!navigation) return;
+    if (!navigation || self.closing) return;
+    self.closing=YES;
     [navigation.view endEditing:YES];
     [self.form rememberFields];
     __weak BLDOverlayController *weakSelf = self;
-    [navigation dismissViewControllerAnimated:animated completion:^{
+    (void)animated;
+    [navigation dismissViewControllerAnimated:NO completion:^{
+        weakSelf.closing=NO;
         if (weakSelf.navigation == navigation) {
             weakSelf.navigation = nil; weakSelf.form = nil; [weakSelf refresh];
         }
@@ -858,7 +879,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
 - (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
     if (presentationController.presentedViewController != self.navigation) return;
     [self.form rememberFields];
-    self.navigation = nil; self.form = nil;
+    self.closing=NO;self.navigation = nil; self.form = nil;
     [self refresh];
 }
 @end

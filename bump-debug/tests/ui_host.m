@@ -7,6 +7,12 @@
 #import <objc/runtime.h>
 
 static BOOL enabled;
+static BOOL nativeReady;
+BOOL BLDNativeUIReady(void){return nativeReady;}
+void BLDSetNativeUIReady(BOOL ready){nativeReady=ready;}
+void BLDPrepareDeferredRestore(void){nativeReady=NO;}
+static UIView *nativeAgeContainer;
+static NSUInteger nativeDisappearances;
 static BOOL backgroundPreference=YES;
 static BOOL resumePreference=YES;
 BOOL BLDResumeEnabled(void){return resumePreference;}
@@ -220,11 +226,14 @@ static void libraryChecks(UIViewController *form,dispatch_block_t completion) {
 }
 static void openDebugChecks(void) {
     UIButton *open = button(nil,@"bld.openControls");
+    NSUInteger disappearances=nativeDisappearances;
     [open sendActionsForControlEvents:UIControlEventTouchUpInside];
     after(0.8, ^{
         checkHost();
+        check(nativeDisappearances==disappearances,@"debug panel does not trigger native disappearance and age resubmission");
         UINavigationController *nav = (UINavigationController *)hostRoot.presentedViewController;
         check([nav isKindOfClass:UINavigationController.class],@"controls present from original app controller");
+        check(nav.modalPresentationStyle==UIModalPresentationOverFullScreen,@"debug panel uses no dimmed iPad sheet");
         UIViewController *form = nav.topViewController;
         check([form.title isEqualToString:@"位置情報テスト"],@"location controls are visible");
         UIButton *toggle=button(nil,@"bld.toggleDiagnostics");
@@ -233,7 +242,7 @@ static void openDebugChecks(void) {
         [toggle sendActionsForControlEvents:UIControlEventTouchUpInside];
         check(!copy.hidden,@"diagnostics can be expanded");
         [copy sendActionsForControlEvents:UIControlEventTouchUpInside];
-        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v6-resume-hidden"],@"diagnostic copy identifies keyboard revision");
+        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v7-ipad-onboarding"],@"diagnostic copy identifies keyboard revision");
         [toggle sendActionsForControlEvents:UIControlEventTouchUpInside];
         UITextView *coordinates=(UITextView *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqualToString:@"bld.coordinates"];});
         UITextField *speed=(UITextField *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqualToString:@"bld.speed"];});
@@ -312,6 +321,7 @@ static void openDebugChecks(void) {
                         check(button(nil,@"bld.openControls") && !button(nil,@"bld.openControls").hidden,@"debug button returns after dismissal");
                         // Leave a native number pad open for the regression screenshot.
                         nativeAge.text=@"2";
+                        [hostRoot.view addSubview:nativeAgeContainer];
                         [nativeAge becomeFirstResponder];
                         after(0.8, ^{
                             check(!button(nil,@"bld.dismissAppKeyboard").hidden,@"native keyboard close control returns outside settings");
@@ -331,7 +341,9 @@ static void nativeAutoDismissChecks(void) {
     after(1.1,^{
         check(nativeAge.isFirstResponder && nativeEnds==ends,@"injection UI does not autonomously end native age editing");
         check(nativeContinues==submits,@"injection UI never submits or navigates native onboarding");
-        [hostWindow endEditing:YES];openDebugChecks();
+        check(!BLDNativeUIReady(),@"native age screen keeps replay in a safe pending state");
+        [hostWindow endEditing:YES];[nativeAgeContainer removeFromSuperview];
+        waitFor(^BOOL{return BLDNativeUIReady();},200,^{check(BLDNativeUIReady(),@"replay becomes ready only after native onboarding leaves the hierarchy");openDebugChecks();});
     });
 }
 static void runChecks(void) {
@@ -387,7 +399,7 @@ static void runChecks(void) {
     // Use the exact pinned runtime class name only inside this test host.
     Class ageClass=objc_allocateClassPair(UIView.class,"_TtC13OnboardingAPI7AgeView",0);
     objc_registerClassPair(ageClass);
-    UIView *ageContainer=[[ageClass alloc] initWithFrame:self.view.bounds];
+    UIView *ageContainer=[[ageClass alloc] initWithFrame:self.view.bounds];nativeAgeContainer=ageContainer;
     ageContainer.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:ageContainer];
     [ageContainer addSubview:nativeAge];
@@ -400,6 +412,7 @@ static void runChecks(void) {
 }
 - (void)textFieldDidEndEditing:(UITextField *)textField { (void)textField;nativeEnds++; }
 - (void)continueOnboarding { nativeContinues++; }
+- (void)viewWillDisappear:(BOOL)animated {[super viewWillDisappear:animated];nativeDisappearances++;}
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     if (!scheduled) { scheduled=YES; after(2, ^{ runChecks(); }); }

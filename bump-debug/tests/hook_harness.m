@@ -522,6 +522,18 @@ int main(void) {
         REQUIRE(countFor(gcdDelegate,callbackCountKey)>beforeGCD,"observed GCD queue receives periodic delivery without a running CFRunLoop");
         REQUIRE(![objc_getAssociatedObject(gcdDelegate,callbackMainThreadKey) boolValue],"GCD callbacks stay on observed app context");
         BLDStop();
+        REQUIRE(BLDStart(@[@[@50,@10]],0,4,&error),"onboarding safety fixture starts");
+        objc_setAssociatedObject(firstManager,storedLocationKey,original,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        BLDSetNativeUIReady(NO);REQUIRE(!BLDNativeUIReady() && BLDIsEnabled(),"onboarding pauses delivery without deleting chosen route");
+        deliver(firstDelegate,firstManager,originals);REQUIRE(objc_getAssociatedObject(firstDelegate,receivedKey)==originals,"onboarding receives untouched native location array");
+        REQUIRE(currentLocation(firstManager)==original,"onboarding getter is native while injection is held");
+        NSUInteger paused=countFor(firstDelegate,callbackCountKey);pump(1.3);REQUIRE(countFor(firstDelegate,callbackCountKey)==paused,"no synthetic timer delivery during onboarding");
+        BLDSetNativeUIReady(YES);checkSample(currentLocation(firstManager),50,10,4,original.timestamp);
+        BLDPrepareDeferredRestore();REQUIRE(!BLDIsEnabled() && !BLDNativeUIReady(),"fresh launch defers saved injection before UI readiness");
+        BLDSetNativeUIReady(NO);REQUIRE(!BLDIsEnabled(),"age screen cannot trigger deferred replay");
+        BLDSetNativeUIReady(YES);REQUIRE(BLDIsEnabled(),"ready native UI restores active saved route");checkSample(currentLocation(firstManager),50,10,4,original.timestamp);
+        BLDStop();BLDPrepareDeferredRestore();BLDSetNativeUIReady(YES);REQUIRE(!BLDIsEnabled(),"stopped saved route stays stopped after deferred launch");
+        REQUIRE(BLDStart(@[@[@51,@11]],0,4,&error),"deferred Stop fixture starts");BLDPrepareDeferredRestore();BLDStop();BLDSetNativeUIReady(YES);REQUIRE(!BLDIsEnabled(),"Stop before restore cancels durable pending replay");
         NSDictionary *result = @{
             @"status": @"passed", @"checks": @(checks),
             @"fixture": @"NSObject manager doubles and exact-name delegate classes",
