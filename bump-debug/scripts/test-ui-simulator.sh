@@ -49,7 +49,7 @@ with open(sys.argv[1],'wb') as f:plistlib.dump(p,f)
 PY
 sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios16.0-simulator" -isysroot "$sdk" \
-  -fobjc-arc -fmodules -O1 -Wall -Wextra -Werror -framework UIKit -framework Foundation -framework UniformTypeIdentifiers \
+  -fobjc-arc -fmodules -O1 -Wall -Wextra -Werror -framework UIKit -framework Foundation -framework UniformTypeIdentifiers -framework Security \
   "$project_dir/BLDDebugUI.m" "$project_dir/BLDOnboarding.m" "$project_dir/BLDLibrary.m" "$project_dir/BLDReplay.m" "$project_dir/BLDRoute.c" "$project_dir/tests/ui_host.m" -o "$app/BLDUIHost"
 cp "$project_dir/tests/fixtures/timed-route.gpx" "$app/timed-route.gpx"
 codesign --force --sign - --timestamp=none "$app"

@@ -6,6 +6,7 @@
 #import <math.h>
 #import <string.h>
 #import <stdlib.h>
+#include <stdatomic.h>
 
 // Names and Objective-C signatures are pinned to the supplied 2.135.0 binary.
 static const char *BLDDelegateNames[] = {
@@ -479,11 +480,25 @@ NSURL *BLDResolveGroupContainer(NSFileManager *files, NSURL *original, NSString 
     return fallback;
 }
 
+static atomic_uint BLDNativeGroupCount, BLDPrivateGroupCount, BLDMissingGroupCount;
+
+NSString *BLDGroupResolutionStatus(void) {
+    return [NSString stringWithFormat:@"appGroup native=%u private=%u missing=%u",
+        atomic_load_explicit(&BLDNativeGroupCount, memory_order_relaxed),
+        atomic_load_explicit(&BLDPrivateGroupCount, memory_order_relaxed),
+        atomic_load_explicit(&BLDMissingGroupCount, memory_order_relaxed)];
+}
+
 #ifndef BLD_TEST_HOST
 static NSURL *(*BLDOriginalGroupContainer)(id, SEL, NSString *);
 static NSURL *BLDGroupContainer(id files, SEL selector, NSString *group) {
     NSURL *original = BLDOriginalGroupContainer(files, selector, group);
-    return BLDResolveGroupContainer(files, original, group);
+    NSURL *resolved = BLDResolveGroupContainer(files, original, group);
+    if ([group isEqualToString:@"group.co.amo"]) {
+        atomic_uint *counter = original ? &BLDNativeGroupCount : resolved ? &BLDPrivateGroupCount : &BLDMissingGroupCount;
+        atomic_fetch_add_explicit(counter, 1, memory_order_relaxed);
+    }
+    return resolved;
 }
 static BOOL BLDInstallContainerFallback(void) {
     if (BLDOriginalGroupContainer) return YES;

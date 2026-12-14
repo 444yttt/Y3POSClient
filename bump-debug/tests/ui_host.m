@@ -14,6 +14,7 @@ BOOL BLDInitializeNativeStartup(void){return YES;}
 // The UIKit host substitutes state APIs; the native hook harness exercises the
 // real host-identity validator with the exact reported SideStore identifier.
 BOOL BLDIsSupportedBundleInfo(NSDictionary *info){(void)info;return YES;}
+NSString *BLDGroupResolutionStatus(void){return @"appGroup native=0 private=0 missing=0";}
 BOOL BLDResumeSavedSession(NSError **error){(void)error;return NO;}
 BOOL BLDNativeUIReady(void){return nativeReady;}
 void BLDSetNativeUIReady(BOOL ready){nativeReady=ready;}
@@ -252,9 +253,10 @@ static void openDebugChecks(void) {
         [toggle sendActionsForControlEvents:UIControlEventTouchUpInside];
         check(!copy.hidden,@"diagnostics can be expanded");
         [copy sendActionsForControlEvents:UIControlEventTouchUpInside];
-        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v10-age-continue"],@"diagnostic copy identifies age continuation revision");
+        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v11-startup-diagnostics"],@"diagnostic copy identifies startup revision");
         check([UIPasteboard.generalPasteboard.string containsString:@"hostBundle="],@"diagnostic copy includes the actual signed bundle identity");
         NSString *diagnostics=UIPasteboard.generalPasteboard.string;
+        check([diagnostics containsString:@"appGroup native="] && [diagnostics containsString:@"keychainProbe skipped"],@"diagnostics report container counts and skip keychain probing for unrelated bundle IDs");
         check([diagnostics containsString:@"BEFORE POSITION PANEL"] && [diagnostics containsString:@"CURRENT SCREEN"],@"diagnostics separate native pre-panel state from debug presentation");
         check([diagnostics containsString:@"owner=debug"] && [diagnostics containsString:@"owner=native"] && [diagnostics containsString:@"installedHooks="],@"diagnostics label debug controllers and startup hook state");
         [toggle sendActionsForControlEvents:UIControlEventTouchUpInside];
@@ -412,6 +414,8 @@ static void ageContinuationChecks(dispatch_block_t completion) {
         check([navigationTrace containsString:@"nav.set count=0"],@"native empty-stack transition is recorded without changing it");
         after(1.2,^{
             check(!BLDHasNativeContent(hostWindow) && !BLDNativeUIReady(),@"settled empty native stack has no ready content and keeps replay pending");
+            NSString *startupTrace=[BLDOnboardingDiagnostics() componentsJoinedByString:@"\n"];
+            check([startupTrace containsString:@"startup content=0 onboarding=0"],@"empty startup is recorded even when no native navigation callback arrives");
             UILabel *content=[[UILabel alloc] initWithFrame:CGRectMake(20,100,250,80)];content.text=@"Direct native content";[navigation.view addSubview:content];
             check(BLDHasNativeContent(hostWindow),@"direct native content is recognized even when a custom navigation container has no stack");
             [content removeFromSuperview];

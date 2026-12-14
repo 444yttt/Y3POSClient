@@ -2,6 +2,7 @@
 #import "BLDLibrary.h"
 #import "BLDReplay.h"
 #import "BLDOnboarding.h"
+#import <Security/Security.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <UIKit/UIKit.h>
 #include <math.h>
@@ -48,15 +49,19 @@ static void BLDAppendControllers(UIViewController *controller,UIWindow *window,N
     if(!controller || depth>12 || seen.count>=64)return;
     NSValue *key=[NSValue valueWithNonretainedObject:controller];if([seen containsObject:key])return;[seen addObject:key];
     UIView *view=controller.viewIfLoaded;BOOL own=BLDOwnController(controller);
-    if([controller isKindOfClass:UINavigationController.class])[lines addObject:[NSString stringWithFormat:@"nativeNavStack=%lu",(unsigned long)((UINavigationController *)controller).viewControllers.count]];
+    if ([controller isKindOfClass:UINavigationController.class]) {
+        [lines addObject:[NSString stringWithFormat:@"%@NavStack=%lu", own ? @"debug" : @"native",
+            (unsigned long)((UINavigationController *)controller).viewControllers.count]];
+    }
     [lines addObject:[NSString stringWithFormat:@"vc[%lu] owner=%@ class=%@ loaded=%d attached=%d view=%@ hidden=%d alpha=%.2f frame=%@ children=%lu",(unsigned long)depth,own?@"debug":@"native",NSStringFromClass(controller.class),controller.isViewLoaded,view.window==window,view?NSStringFromClass(view.class):@"none",view.hidden,(double)view.alpha,NSStringFromCGRect(view?view.frame:CGRectZero),(unsigned long)controller.childViewControllers.count]];
     if(!own && view){NSUInteger visited=0,recorded=0;BLDAppendNativeControls(view,window,lines,&visited,&recorded);}
     if(!own)for(UIViewController *child in controller.childViewControllers)BLDAppendControllers(child,window,lines,seen,depth+1);
     if(controller.presentedViewController)BLDAppendControllers(controller.presentedViewController,window,lines,seen,depth+1);
 }
 static NSString *BLDRawScreenDiagnostics(void) {
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v10-age-continue"];
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v11-startup-diagnostics"];
     [lines addObjectsFromArray:BLDOnboardingDiagnostics()];
+    [lines addObject:BLDGroupResolutionStatus()];
     NSDictionary *hostInfo=NSBundle.mainBundle.infoDictionary;
     [lines addObject:[NSString stringWithFormat:@"hostBundle=%@ supportedHost=%d",hostInfo[@"CFBundleIdentifier"] ?: @"none",BLDIsSupportedBundleInfo(hostInfo)]];
     [lines addObject:[NSString stringWithFormat:@"feedEnabled=%d uiReady=%d installedHooks=%lu autoResume=%d",BLDIsEnabled(),BLDNativeUIReady(),(unsigned long)BLDInstalledHookCount(),BLDResumeEnabled()]];
@@ -84,6 +89,31 @@ static NSString *BLDRawScreenDiagnostics(void) {
 static NSString *BLDScreenDiagnostics(void){
     NSString *current=BLDRawScreenDiagnostics();
     return BLDPrePanelDiagnostics?[NSString stringWithFormat:@"BEFORE POSITION PANEL\n%@\nCURRENT SCREEN\n%@",BLDPrePanelDiagnostics,current]:current;
+}
+
+static NSString *BLDConfiguredSideStoreKeychainGroup(void) {
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    NSString *identifier = info[@"CFBundleIdentifier"];
+    NSString *prefix = @"co.amo.ios.location.";
+    if (!BLDIsSupportedBundleInfo(info) || ![identifier hasPrefix:prefix]) return nil;
+    NSString *team = [identifier substringFromIndex:prefix.length];
+    NSString *group = [team stringByAppendingString:@".co.amo.shared-group"];
+    return [group isEqual:info[@"KEYCHAIN_SHARED_GROUP"]] ? group : nil;
+}
+
+static NSString *BLDProbeKeychain(NSString *group) {
+    // An uncreated service checks lookup status without returning item data or
+    // touching real accounts. Keep both queries tied to the current app.
+    NSString *service = [@"BumpLocationDebug.diagnostic." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSMutableDictionary *query = [@{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: service,
+        (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitOne
+    } mutableCopy];
+    OSStatus appStatus = SecItemCopyMatching((__bridge CFDictionaryRef)query, NULL);
+    query[(__bridge id)kSecAttrAccessGroup] = group;
+    OSStatus groupStatus = SecItemCopyMatching((__bridge CFDictionaryRef)query, NULL);
+    return [NSString stringWithFormat:@"keychainProbe default=%d configuredGroup=%d", (int)appStatus, (int)groupStatus];
 }
 
 @interface BLDStopsController : UITableViewController
@@ -466,7 +496,24 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     [self.diagnosticToggle setTitle:show ? @"診断情報を閉じる" : @"診断情報を表示" forState:UIControlStateNormal];
 }
 - (void)copyScreenDiagnostics {
-    UIPasteboard.generalPasteboard.string = BLDScreenDiagnostics();
+    NSString *snapshot = BLDScreenDiagnostics();
+    NSString *group = BLDConfiguredSideStoreKeychainGroup();
+    if (!group) {
+        UIPasteboard.generalPasteboard.string = [snapshot stringByAppendingString:@"\nkeychainProbe skipped"];
+        return;
+    }
+    self.diagnosticCopy.enabled = NO;
+    [self.diagnosticCopy setTitle:@"起動診断を取得中…" forState:UIControlStateNormal];
+    __weak BLDFormController *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *result = BLDProbeKeychain(group);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BLDFormController *form = weakSelf;
+            if (form.viewIfLoaded.window) UIPasteboard.generalPasteboard.string = [NSString stringWithFormat:@"%@\n%@", snapshot, result];
+            form.diagnosticCopy.enabled = YES;
+            [form.diagnosticCopy setTitle:@"画面診断をコピー" forState:UIControlStateNormal];
+        });
+    });
 }
 - (void)rememberFields {
     if(!self.coordinates)return;
@@ -725,14 +772,30 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
 - (void)refresh {
     UIWindow *window = [self readyAppWindow];
     if (!window) { self.debugButton.hidden = YES; self.appKeyboardButton.hidden = YES; BLDRefreshOnboardingControls(nil,YES); return; }
-    BLDRefreshOnboardingControls(window,self.navigation!=nil);
-    NSUInteger budget=400;
-    BOOL onboarding=BLDHasOnboardingView(window.rootViewController.viewIfLoaded,window,&budget);
-    BOOL content=BLDHasNativeContent(window);
-    if(onboarding || !content || self.stableRoot!=window.rootViewController){self.stableRoot=window.rootViewController;self.readySince=0;BLDSetNativeUIReady(NO);}
-    if(!onboarding && content){if(!self.readySince)self.readySince=NSProcessInfo.processInfo.systemUptime;else if(NSProcessInfo.processInfo.systemUptime-self.readySince>=1)BLDSetNativeUIReady(YES);}
     if (self.navigation && !self.navigation.presentingViewController && !self.navigation.isBeingPresented && !self.closing) {
         [self.form rememberFields]; self.navigation = nil; self.form = nil;
+    }
+    BLDRefreshOnboardingControls(window,self.navigation!=nil);
+    if (self.stableRoot != window.rootViewController) {
+        self.stableRoot = window.rootViewController;
+        self.readySince = 0;
+        BLDSetNativeUIReady(NO);
+    }
+    // The debug presentation can attach views to the same window. Measure
+    // readiness only with the native UI exposed, before or after the panel.
+    if (!self.navigation) {
+        NSUInteger budget = 400;
+        BOOL onboarding = BLDHasOnboardingView(window.rootViewController.viewIfLoaded, window, &budget);
+        BOOL content = BLDHasNativeContent(window);
+        BLDObserveStartupScreen(window, content, onboarding);
+        if (onboarding || !content) {
+            self.readySince = 0;
+            BLDSetNativeUIReady(NO);
+        } else if (!self.readySince) {
+            self.readySince = NSProcessInfo.processInfo.systemUptime;
+        } else if (NSProcessInfo.processInfo.systemUptime - self.readySince >= 1) {
+            BLDSetNativeUIReady(YES);
+        }
     }
     if (self.window != window) {
         if (self.navigation) [self closeAnimated:NO];

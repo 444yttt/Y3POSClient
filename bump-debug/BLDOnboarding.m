@@ -150,6 +150,29 @@ static BOOL BLDContent(UIViewController *controller,UIWindow *window,NSUInteger 
 }
 BOOL BLDHasNativeContent(UIWindow *window){NSUInteger budget=100;return BLDContent(window.rootViewController,window,&budget);}
 
+static void BLDDescribeStartup(UIViewController *controller, NSMutableArray<NSString *> *classes) {
+    if (!controller || classes.count >= 12) return;
+    NSString *name = NSStringFromClass(controller.class);
+    if ([controller isKindOfClass:UINavigationController.class]) {
+        NSUInteger count = ((UINavigationController *)controller).viewControllers.count;
+        name = [name stringByAppendingFormat:@"[%lu]", (unsigned long)count];
+    }
+    [classes addObject:name];
+    for (UIViewController *child in controller.childViewControllers) BLDDescribeStartup(child, classes);
+    BLDDescribeStartup(controller.presentedViewController, classes);
+}
+
+void BLDObserveStartupScreen(UIWindow *window, BOOL hasContent, BOOL onboarding) {
+    static NSString *previous;
+    NSMutableArray<NSString *> *classes = [NSMutableArray new];
+    BLDDescribeStartup(window.rootViewController, classes);
+    NSString *state = [NSString stringWithFormat:@"startup content=%d onboarding=%d controllers=%@",
+        hasContent, onboarding, [classes componentsJoinedByString:@","]];
+    if ([state isEqualToString:previous]) return;
+    previous = state;
+    BLDRecord(state);
+}
+
 @interface BLDOnboardingSupport : NSObject
 @property(nonatomic,strong) UIButton *button;
 @property(nonatomic,weak) UIViewController *ageController;
