@@ -8,6 +8,11 @@
 
 static BOOL enabled;
 static BOOL backgroundPreference=YES;
+static BOOL resumePreference=YES;
+BOOL BLDResumeEnabled(void){return resumePreference;}
+void BLDSetResumeEnabled(BOOL value){resumePreference=value;}
+void BLDCheckpointSession(void){}
+BOOL BLDRestoreSession(NSError **error){(void)error;return NO;}
 void BLDSetBackgroundEnabled(BOOL value){backgroundPreference=value;}
 BOOL BLDBackgroundEnabled(void){return backgroundPreference;}
 @interface UIViewController (BLDTestLibraryActions)
@@ -95,6 +100,27 @@ static void waitFor(BOOL (^condition)(void),NSUInteger tries,dispatch_block_t co
     if(condition()){completion();return;}
     check(tries>0,@"asynchronous UI action finishes within deadline");
     after(0.1,^{waitFor(condition,tries-1,completion);});
+}
+static void hiddenUIChecks(dispatch_block_t completion){
+    [hostWindow endEditing:YES];[button(nil,@"bld.openControls") sendActionsForControlEvents:UIControlEventTouchUpInside];
+    after(0.7,^{
+        UINavigationController *nav=(UINavigationController *)hostRoot.presentedViewController;check([nav isKindOfClass:UINavigationController.class],@"settings reopen for hide test");
+        UIViewController *form=nav.topViewController;UISwitch *visible=(UISwitch *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqual:@"bld.controlsVisible"];});
+        enabled=YES;visible.on=NO;[visible sendActionsForControlEvents:UIControlEventValueChanged];
+        UIBarButtonItem *done=form.navigationItem.rightBarButtonItem;[UIApplication.sharedApplication sendAction:done.action to:done.target from:done forEvent:nil];
+        waitFor(^BOOL{return hostRoot.presentedViewController==nil;},200,^{
+            check(button(nil,@"bld.openControls").hidden && enabled,@"hiding overlay leaves active injection untouched");
+            UIAccessibilityCustomAction *entry=nil;for(UIAccessibilityCustomAction *a in hostRoot.view.accessibilityCustomActions)if([a.name isEqual:@"位置設定を開く"])entry=a;
+            check(entry && entry.actionHandler && entry.actionHandler(entry),@"hidden nonvisual settings entry can reopen controls");
+            after(0.7,^{
+                UINavigationController *restored=(UINavigationController *)hostRoot.presentedViewController;check([restored isKindOfClass:UINavigationController.class],@"hidden controls have a usable recovery path");
+                UISwitch *restoredVisible=(UISwitch *)find(restored.topViewController.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqual:@"bld.controlsVisible"];});check(restoredVisible && !restoredVisible.on,@"hidden preference survives panel reopening");
+                restoredVisible.on=YES;[restoredVisible sendActionsForControlEvents:UIControlEventValueChanged];enabled=NO;
+                UIBarButtonItem *close=restored.topViewController.navigationItem.rightBarButtonItem;[UIApplication.sharedApplication sendAction:close.action to:close.target from:close forEvent:nil];
+                waitFor(^BOOL{return hostRoot.presentedViewController==nil;},200,^{checkHost();completion();});
+            });
+        });
+    });
 }
 static void timedUIChecks(UIViewController *form,UITextView *coordinates,NSDictionary *saved,dispatch_block_t completion){
     NSError *error=nil;NSData *data=[NSData dataWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"timed-route" withExtension:@"gpx"]];
@@ -207,13 +233,22 @@ static void openDebugChecks(void) {
         [toggle sendActionsForControlEvents:UIControlEventTouchUpInside];
         check(!copy.hidden,@"diagnostics can be expanded");
         [copy sendActionsForControlEvents:UIControlEventTouchUpInside];
-        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v5-timed-gpx"],@"diagnostic copy identifies keyboard revision");
+        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v6-resume-hidden"],@"diagnostic copy identifies keyboard revision");
         [toggle sendActionsForControlEvents:UIControlEventTouchUpInside];
         UITextView *coordinates=(UITextView *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqualToString:@"bld.coordinates"];});
         UITextField *speed=(UITextField *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqualToString:@"bld.speed"];});
         UITextField *accuracy=(UITextField *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqualToString:@"bld.accuracy"];});
         check(coordinates && speed && accuracy,@"all input fields are accessible");
         NSString *originalCoordinates=coordinates.text;
+        UISwitch *visible=(UISwitch *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqual:@"bld.controlsVisible"];});
+        UISwitch *resume=(UISwitch *)find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqual:@"bld.resumeEnabled"];});
+        check(visible && resume && resume.on,@"visibility and resume controls are exposed");
+        visible.on=NO;[visible sendActionsForControlEvents:UIControlEventValueChanged];
+        check(![NSUserDefaults.standardUserDefaults boolForKey:@"bld.controlsVisible"],@"overlay visibility preference persists");
+        UILongPressGestureRecognizer *entry=nil;for(UIGestureRecognizer *g in hostWindow.gestureRecognizers)if([g isKindOfClass:UILongPressGestureRecognizer.class] && ((UILongPressGestureRecognizer *)g).numberOfTouchesRequired==2)entry=(id)g;
+        check(entry && !entry.cancelsTouchesInView,@"two-finger hidden settings entry is attached without cancelling app touches");
+        visible.on=YES;[visible sendActionsForControlEvents:UIControlEventValueChanged];
+        resume.on=NO;[resume sendActionsForControlEvents:UIControlEventValueChanged];check(!BLDResumeEnabled(),@"resume can be disabled");resume.on=YES;[resume sendActionsForControlEvents:UIControlEventValueChanged];
         libraryChecks(form, ^{
         [coordinates becomeFirstResponder];
         after(0.8, ^{
@@ -280,7 +315,7 @@ static void openDebugChecks(void) {
                         [nativeAge becomeFirstResponder];
                         after(0.8, ^{
                             check(!button(nil,@"bld.dismissAppKeyboard").hidden,@"native keyboard close control returns outside settings");
-                            result(@"passed",@"native age keyboard, library save/load, document picker/import without auto-start, persisted preference, history, keyboard controls and original window verified");
+                            hiddenUIChecks(^{result(@"passed",@"native age handling untouched; library, timed replay, visibility/recovery, resume preference and original window verified");});
                         });
                     });
                 });
@@ -290,39 +325,13 @@ static void openDebugChecks(void) {
     });
 }
 static void nativeAutoDismissChecks(void) {
-    nativeAge.text=@"2";
-    [nativeAge becomeFirstResponder];
+    nativeAge.text=@"20";[nativeAge becomeFirstResponder];
     [NSNotificationCenter.defaultCenter postNotificationName:UITextFieldTextDidChangeNotification object:nativeAge];
-    after(1.15, ^{
-        check(nativeAge.isFirstResponder,@"incomplete one-digit age is not dismissed automatically");
-        nativeAge.text=@"24";
-        [NSNotificationCenter.defaultCenter postNotificationName:UITextFieldTextDidChangeNotification object:nativeAge];
-        after(0.3, ^{
-            check(nativeAge.isFirstResponder,@"age keyboard stays open during the typing pause");
-            nativeAge.text=@"25";
-            [NSNotificationCenter.defaultCenter postNotificationName:UITextFieldTextDidChangeNotification object:nativeAge];
-            after(0.7, ^{
-                check(nativeAge.isFirstResponder,@"further typing cancels the previous pending dismissal");
-                after(0.65, ^{
-                    check(!nativeAge.isFirstResponder && nativeEnds>=2,@"settled native age automatically dismisses through editing-end delegate");
-                    check([nativeAge.text isEqualToString:@"25"],@"automatic dismissal preserves the entered age");
-                    check(nativeContinues==1,@"automatic dismissal never submits or skips age verification");
-                    [nativeContinue sendActionsForControlEvents:UIControlEventTouchUpInside];
-                    check(nativeContinues==2,@"original next button remains usable after automatic dismissal");
-                    // A different screen's number pad must never auto-dismiss.
-                    UIView *ageContainer=nativeAge.superview;
-                    [hostRoot.view addSubview:nativeAge];
-                    [nativeAge becomeFirstResponder];
-                    [NSNotificationCenter.defaultCenter postNotificationName:UITextFieldTextDidChangeNotification object:nativeAge];
-                    after(1.2, ^{
-                        check(nativeAge.isFirstResponder,@"unrelated native number pad is not dismissed");
-                        [hostWindow endEditing:YES];
-                        [ageContainer addSubview:nativeAge];
-                        openDebugChecks();
-                    });
-                });
-            });
-        });
+    NSUInteger ends=nativeEnds,submits=nativeContinues;
+    after(1.1,^{
+        check(nativeAge.isFirstResponder && nativeEnds==ends,@"injection UI does not autonomously end native age editing");
+        check(nativeContinues==submits,@"injection UI never submits or navigates native onboarding");
+        [hostWindow endEditing:YES];openDebugChecks();
     });
 }
 static void runChecks(void) {

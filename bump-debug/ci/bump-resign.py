@@ -79,6 +79,9 @@ def digest(path):
 
 def load_signer(directory=None):
     directory = Path(directory) if directory is not None else Path(__file__).resolve().parent
+    scoped = directory.parent / "bump-debug" / "ci"
+    if (scoped / "bereal-resign.py").is_file():
+        directory = scoped
     source = directory / "bereal-resign.py"
     if digest(source) != SIGNER_SHA256 or digest(directory / "prepare-ci-profile.py") != PROFILE_HELPER_SHA256:
         raise BumpError("reviewed_signing_helper_hash_mismatch")

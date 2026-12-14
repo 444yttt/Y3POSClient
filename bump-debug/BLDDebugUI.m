@@ -25,22 +25,8 @@ static void BLDAppendNativeControls(UIView *view, UIWindow *window, NSMutableArr
     }
     for (UIView *child in view.subviews) BLDAppendNativeControls(child,window,lines,visited,recorded);
 }
-// Scope automatic dismissal to the age screen in the pinned Bump build.
-// Other number pads (phone, verification code, debug inputs) retain their behavior.
-static BOOL BLDIsNativeAgeField(UITextField *field) {
-    if (!field || field.secureTextEntry || [field.accessibilityIdentifier hasPrefix:@"bld."]) return NO;
-    Class ageClass=NSClassFromString(@"_TtC13OnboardingAPI7AgeView");
-    if (!ageClass) return NO;
-    if ([field.delegate isKindOfClass:ageClass]) return YES;
-    for (UIView *view=field.superview;view;view=view.superview) if ([view isKindOfClass:ageClass]) return YES;
-    return NO;
-}
-static BOOL BLDCompleteAgeText(NSString *text) {
-    if (text.length<2 || text.length>3) return NO;
-    return [text rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet]].location==NSNotFound;
-}
 static NSString *BLDScreenDiagnostics(void) {
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v5-timed-gpx"];
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v6-resume-hidden"];
     [lines addObject:[NSString stringWithFormat:@"appState=%ld keyboardVisible=%d lastKeyboard=%@", (long)UIApplication.sharedApplication.applicationState, BLDKeyboardVisible, NSStringFromCGRect(BLDLastKeyboardFrame)]];
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
@@ -144,6 +130,9 @@ static NSString *BLDScreenDiagnostics(void) {
 @property(nonatomic, strong) UIButton *stopButton;
 @property(nonatomic,strong) BLDLibrary *library;
 @property(nonatomic,strong) UISwitch *backgroundSwitch;
+@property(nonatomic,strong) UISwitch *controlsSwitch;
+@property(nonatomic,strong) UISwitch *resumeSwitch;
+@property(nonatomic,copy) void (^visibilityChanged)(BOOL);
 @property(nonatomic,strong) UILabel *libraryNotice;
 @property(nonatomic,strong) UIButton *importButton;
 @property(nonatomic,copy) NSString *routeName;
@@ -268,6 +257,16 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     id preference=[self.library snapshot][@"draft"][@"background"];self.backgroundSwitch.on=preference?[preference boolValue]:YES;
     [self.backgroundSwitch addTarget:self action:@selector(backgroundChanged) forControlEvents:UIControlEventValueChanged];
     [backgroundRow addArrangedSubview:self.backgroundSwitch];[stack addArrangedSubview:backgroundRow];
+    UIStackView *visibleRow=[[UIStackView alloc] init];visibleRow.axis=UILayoutConstraintAxisHorizontal;visibleRow.alignment=UIStackViewAlignmentCenter;visibleRow.spacing=12;
+    [visibleRow addArrangedSubview:BLDLabel(@"浮いている注入ステータスを表示",UIFontTextStyleBody)];
+    self.controlsSwitch=[UISwitch new];self.controlsSwitch.accessibilityIdentifier=@"bld.controlsVisible";id visible=[NSUserDefaults.standardUserDefaults objectForKey:@"bld.controlsVisible"];self.controlsSwitch.on=visible?[visible boolValue]:YES;
+    [self.controlsSwitch addTarget:self action:@selector(visibilityChangedAction) forControlEvents:UIControlEventValueChanged];[visibleRow addArrangedSubview:self.controlsSwitch];[stack addArrangedSubview:visibleRow];
+    [stack addArrangedSubview:BLDLabel(@"非表示でも注入は続きます。アプリ画面を2本指で長押しすると設定を開けます。標準の設定画面がある場合は「位置設定」からも開けます。",UIFontTextStyleFootnote)];
+    UIStackView *resumeRow=[[UIStackView alloc] init];resumeRow.axis=UILayoutConstraintAxisHorizontal;resumeRow.alignment=UIStackViewAlignmentCenter;resumeRow.spacing=12;
+    [resumeRow addArrangedSubview:BLDLabel(@"再起動後に前の経路を再開",UIFontTextStyleBody)];self.resumeSwitch=[UISwitch new];self.resumeSwitch.accessibilityIdentifier=@"bld.resumeEnabled";self.resumeSwitch.on=BLDResumeEnabled();
+    [self.resumeSwitch addTarget:self action:@selector(resumeChanged) forControlEvents:UIControlEventValueChanged];[resumeRow addArrangedSubview:self.resumeSwitch];[stack addArrangedSubview:resumeRow];
+    [stack addArrangedSubview:BLDLabel(@"動作中の経路・経過位置を保存します。同じ端末起動中は停止中の経過時間も反映し、端末再起動後は直前の保存位置から再開します。iOSがアプリを実行しない間の注入はできません。",UIFontTextStyleFootnote)];
+
     BLDSetBackgroundEnabled(self.backgroundSwitch.on);
     [stack addArrangedSubview:BLDLabel(@"位置情報の許可があり、iOSがバックグラウンド動作を認めている間に継続します。強制終了・iOSによる停止後の常駐は保証できません。",UIFontTextStyleFootnote)];
     NSArray *titles=@[@"経路を保存",@"先頭地点を保存",@"保存・履歴",@"ファイル読込"];
@@ -447,6 +446,8 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.6*NSEC_PER_SEC)),dispatch_get_main_queue(),^{if(weakSelf && weakSelf.draftGeneration==generation){[weakSelf refreshRouteSummary];[weakSelf rememberFields];}});
 }
 - (void)textViewDidChange:(UITextView *)textView { (void)textView;self.timeline=nil;self.playbackMode.selectedSegmentIndex=0;[self refreshRouteSummary];[self draftChanged]; }
+- (void)visibilityChangedAction {BOOL visible=self.controlsSwitch.on;[NSUserDefaults.standardUserDefaults setBool:visible forKey:@"bld.controlsVisible"];if(self.visibilityChanged)self.visibilityChanged(visible);}
+- (void)resumeChanged {BLDSetResumeEnabled(self.resumeSwitch.on);}
 - (void)backgroundChanged { BLDSetBackgroundEnabled(self.backgroundSwitch.on);[self rememberFields];[self refreshStatus]; }
 - (BOOL)readNumbersSpeed:(double *)speed accuracy:(double *)accuracy {
     if(self.playbackMode.selectedSegmentIndex==1)*speed=0;
@@ -592,7 +593,12 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
 @property(nonatomic, strong) UIButton *debugButton;
 @property(nonatomic, strong) UIButton *appKeyboardButton;
 @property(nonatomic) BOOL appKeyboardVisible;
-@property(nonatomic) NSUInteger ageEditingGeneration;
+@property(nonatomic) BOOL controlsVisible;
+@property(nonatomic,strong) UILongPressGestureRecognizer *hiddenEntry;
+@property(nonatomic,strong) UIAccessibilityCustomAction *hiddenAccessibility;
+@property(nonatomic,weak) UIView *hiddenAccessibilityView;
+@property(nonatomic,strong) UIBarButtonItem *settingsEntry;
+@property(nonatomic,weak) UINavigationItem *settingsItem;
 @property(nonatomic, strong) NSArray<NSLayoutConstraint *> *buttonConstraints;
 @property(nonatomic, strong) NSLayoutConstraint *buttonTop;
 @property(nonatomic, strong) NSLayoutConstraint *buttonTrailing;
@@ -621,9 +627,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
         for (NSString *name in @[UIKeyboardWillShowNotification,UIKeyboardWillHideNotification]) {
             [center addObserver:self selector:@selector(appKeyboardChanged:) name:name object:nil];
         }
-        for (NSString *name in @[UITextFieldTextDidBeginEditingNotification,UITextFieldTextDidChangeNotification,UITextFieldTextDidEndEditingNotification]) {
-            [center addObserver:self selector:@selector(nativeAgeEdited:) name:name object:nil];
-        }
+        id visible=[NSUserDefaults.standardUserDefaults objectForKey:@"bld.controlsVisible"];_controlsVisible=visible?[visible boolValue]:YES;
         _timer = [NSTimer timerWithTimeInterval:1 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
         [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
     }
@@ -649,6 +653,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
 
 - (void)sceneChanged:(NSNotification *)note {
     [self.form rememberFields];
+    BLDCheckpointSession();
     dispatch_async(dispatch_get_main_queue(), ^{
         if ([note.name isEqualToString:UISceneDidDisconnectNotification] && self.window.windowScene == note.object) {
             if (self.navigation) [self closeAnimated:NO];
@@ -656,6 +661,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
             self.buttonConstraints = nil;
             [self.debugButton removeFromSuperview];
             [self.appKeyboardButton removeFromSuperview];
+            [self.hiddenEntry.view removeGestureRecognizer:self.hiddenEntry];self.hiddenEntry=nil;
             self.window = nil;
         }
         [self refresh];
@@ -667,26 +673,6 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
         BLDKeyboardVisible = self.appKeyboardVisible;
         if (self.appKeyboardVisible) BLDLastKeyboardFrame = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
         [self refresh];
-    });
-}
-- (void)nativeAgeEdited:(NSNotification *)note {
-    if (![note.object isKindOfClass:UITextField.class]) return;
-    UITextField *field=(UITextField *)note.object;
-    // Invalidate pending work even when focus moves to a different editor.
-    NSUInteger generation=++self.ageEditingGeneration;
-    if (self.navigation || !field.isFirstResponder || field.window!=self.window ||
-        !BLDIsNativeAgeField(field) || !BLDCompleteAgeText(field.text) || field.markedTextRange) return;
-    NSString *text=[field.text copy];
-    __weak UITextField *weakField=field;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.9*NSEC_PER_SEC)),dispatch_get_main_queue(), ^{
-        UITextField *current=weakField;
-        if (self.ageEditingGeneration!=generation || self.navigation ||
-            UIApplication.sharedApplication.applicationState!=UIApplicationStateActive ||
-            !current.isFirstResponder || current.window!=self.window ||
-            !BLDIsNativeAgeField(current) || ![current.text isEqualToString:text] || current.markedTextRange) return;
-        // Preserve the value, native delegate, editing-ended event and age validation.
-        // Only dismiss; the user still presses Bump's original next button.
-        [self dismissAppKeyboard];
     });
 }
 - (void)dismissAppKeyboard {
@@ -709,7 +695,10 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
         [NSLayoutConstraint deactivateConstraints:self.buttonConstraints ?: @[]];
         [self.debugButton removeFromSuperview];
         [self.appKeyboardButton removeFromSuperview];
+        [self.hiddenEntry.view removeGestureRecognizer:self.hiddenEntry];
         self.window = window;
+        self.hiddenEntry=[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(openFromHiddenEntry:)];
+        self.hiddenEntry.numberOfTouchesRequired=2;self.hiddenEntry.minimumPressDuration=1;self.hiddenEntry.cancelsTouchesInView=NO;self.hiddenEntry.delaysTouchesBegan=NO;[window addGestureRecognizer:self.hiddenEntry];
         if (!self.debugButton) {
             self.debugButton = [UIButton buttonWithType:UIButtonTypeSystem];
             self.debugButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -762,10 +751,18 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
         self.debugButton.layer.zPosition = 10000;
         self.appKeyboardButton.layer.zPosition = 10000;
     }
-    self.debugButton.hidden = self.navigation != nil;
-    self.appKeyboardButton.hidden = !self.appKeyboardVisible || self.navigation != nil;
+    self.debugButton.hidden = self.navigation != nil || !self.controlsVisible;
+    self.appKeyboardButton.hidden = !self.appKeyboardVisible || self.navigation != nil || !self.controlsVisible;
     [window bringSubviewToFront:self.debugButton];
     [window bringSubviewToFront:self.appKeyboardButton];
+    UIView *entryView=window.rootViewController.viewIfLoaded;
+    if(self.hiddenAccessibilityView!=entryView){
+        if(self.hiddenAccessibilityView && self.hiddenAccessibility){NSMutableArray *old=[self.hiddenAccessibilityView.accessibilityCustomActions mutableCopy];[old removeObjectIdenticalTo:self.hiddenAccessibility];self.hiddenAccessibilityView.accessibilityCustomActions=old;}
+        self.hiddenAccessibilityView=entryView;
+        if(!self.hiddenAccessibility){__weak BLDOverlayController *weakSelf=self;self.hiddenAccessibility=[[UIAccessibilityCustomAction alloc] initWithName:@"位置設定を開く" actionHandler:^BOOL(UIAccessibilityCustomAction *action){(void)action;[weakSelf open];return YES;}];}
+        entryView.accessibilityCustomActions=[(entryView.accessibilityCustomActions?:@[]) arrayByAddingObject:self.hiddenAccessibility];
+    }
+    [self updateSettingsEntry];
     BOOL active = BLDIsEnabled();
     UIButtonConfiguration *configuration = [UIButtonConfiguration filledButtonConfiguration];
     configuration.title = active ? @"位置注入 ON" : @"位置テスト";
@@ -776,6 +773,17 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     self.debugButton.accessibilityValue = active ? @"合成入力ON" : @"合成入力OFF";
 }
 
+- (void)openFromHiddenEntry:(UILongPressGestureRecognizer *)gesture {if(gesture.state==UIGestureRecognizerStateBegan && !self.navigation)[self open];}
+- (void)openSettingsEntry { [self open]; }
+- (void)updateSettingsEntry {
+ UIViewController *visible=[self presenter];if(!visible || visible==self.form || self.navigation)return;
+ NSString *title=visible.navigationItem.title?:visible.title?:@"";
+ BOOL settings=[@[@"設定",@"Settings",@"settings"] containsObject:title];
+ if(!settings)return;
+ UINavigationItem *item=visible.navigationItem;
+ if(self.settingsItem!=item){if(self.settingsItem && self.settingsEntry){NSMutableArray *old=[self.settingsItem.rightBarButtonItems mutableCopy];[old removeObjectIdenticalTo:self.settingsEntry];self.settingsItem.rightBarButtonItems=old;}self.settingsItem=item;self.settingsEntry=[[UIBarButtonItem alloc] initWithTitle:@"位置設定" style:UIBarButtonItemStylePlain target:self action:@selector(openSettingsEntry)];self.settingsEntry.accessibilityIdentifier=@"bld.settingsEntry";}
+ if(![item.rightBarButtonItems containsObject:self.settingsEntry])item.rightBarButtonItems=[(item.rightBarButtonItems?:@[]) arrayByAddingObject:self.settingsEntry];
+}
 - (void)placeControlsAtCenter:(CGPoint)center {
     UIWindow *window=self.window;
     if (!window) return;
@@ -822,6 +830,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     form.initialTimeline = [BLDLibrary.sharedLibrary snapshot][@"draft"][@"timeline"];
     __weak BLDOverlayController *weakSelf = self;
     form.finish = ^{ [weakSelf closeAnimated:YES]; };
+    form.visibilityChanged=^(BOOL visible){weakSelf.controlsVisible=visible;[weakSelf refresh];};
     form.saveFields = ^(NSString *coordinates, NSString *speed, NSString *accuracy) {
         weakSelf.coordinatesText = coordinates; weakSelf.speedText = speed; weakSelf.accuracyText = accuracy;
     };

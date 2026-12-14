@@ -263,7 +263,7 @@ static void checkSample(CLLocation *location, double latitude, double longitude,
             "source information follows the platform public initializer default");
     REQUIRE(location.sourceInformation.isProducedByAccessory == platformDefault.sourceInformation.isProducedByAccessory,
             "accessory provenance is not fabricated");
-    REQUIRE([location.timestamp isEqualToDate:earliest], "native callback timestamp is preserved");
+    REQUIRE([location.timestamp compare:earliest]!=NSOrderedAscending && fabs(location.timestamp.timeIntervalSinceNow)<2,"fresh timestamp avoids stale native GPS rewind");
 
 }
 
@@ -273,6 +273,7 @@ int main(void) {
         IMP sourceSimulation = class_getMethodImplementation(CLLocationSourceInformation.class,@selector(isSimulatedBySoftware));
         IMP sourceAccessory = class_getMethodImplementation(CLLocationSourceInformation.class,@selector(isProducedByAccessory));
         checkStartup();
+        BLDSetBackgroundEnabled(NO);BLDSetResumeEnabled(YES);
         installManagerFixtures();
         IMP beforeInstall = class_getMethodImplementation(CLLocationManager.class, @selector(setDelegate:));
         REQUIRE(!BLDInstallHooks(), "missing target classes fail closed");
@@ -343,18 +344,17 @@ int main(void) {
         REQUIRE(replacement != originals && replacement.count == 1, "enabled callback replaces array with one fix");
         checkSample(replacement.firstObject, 35.0, 139.0, 4.0, started);
         checkSample(currentLocation(firstManager), 35.0, 139.0, 4.0, started);
-        REQUIRE(currentLocation(firstManager) == replacement.lastObject, "getter returns the same injected fix as callback");
+        REQUIRE(fabs(currentLocation(firstManager).coordinate.latitude-35)<1e-9,"getter samples current route without native cache dependency");
         CLLocation *older = [[CLLocation alloc] initWithCoordinate:CLLocationCoordinate2DMake(1, 2)
             altitude:0 horizontalAccuracy:3 verticalAccuracy:-1 timestamp:[NSDate dateWithTimeInterval:-1 sinceDate:original.timestamp]];
         deliver(firstDelegate, firstManager, @[older, original]);
         NSArray *batch = objc_getAssociatedObject(firstDelegate, receivedKey);
-        REQUIRE(batch.count == 2, "batch cardinality preserved");
-        REQUIRE([((CLLocation *)batch[0]).timestamp isEqualToDate:older.timestamp], "first batch timestamp/order preserved");
-        REQUIRE([((CLLocation *)batch[1]).timestamp isEqualToDate:original.timestamp], "last batch timestamp/order preserved");
-        REQUIRE(currentLocation(firstManager) == batch.lastObject, "batch last fix matches getter cache");
-        id batchForwarded = [secondClass new];
-        deliver(batchForwarded, firstManager, batch);
-        REQUIRE(objc_getAssociatedObject(batchForwarded, receivedKey) == batch, "forwarded multi-fix array identity preserved");
+        REQUIRE(batch.count==1,"historical native batch collapses to one current synthetic fix");
+        REQUIRE([((CLLocation *)batch[0]).timestamp compare:original.timestamp]!=NSOrderedAscending,"stale native timestamp cannot rewind path");
+        id batchForwarded=[secondClass new];deliver(batchForwarded,firstManager,batch);
+        NSArray *forwarded=objc_getAssociatedObject(batchForwarded,receivedKey);
+        REQUIRE(forwarded.count==1 && fabs(((CLLocation *)forwarded[0]).coordinate.latitude-35)<1e-9,"forwarded fixes remain on active route");
+
 
 
         Class unrelatedClass = makeDelegateClass("BLDUnrelatedDelegate", "v32@0:8@16@24");
@@ -394,9 +394,9 @@ int main(void) {
                 "background forwarded callback completed");
         REQUIRE(forwardedOnBackground, "forwarding fixture actually ran off the main thread");
         NSArray *forwardedLocations = objc_getAssociatedObject(forwardedDelegate, receivedKey);
-        REQUIRE(forwardedLocations == replacement, "forwarded injected array identity is preserved");
-        REQUIRE(forwardedLocations.firstObject == replacement.firstObject,
-                "forwarded injected CLLocation identity is preserved");
+        REQUIRE(forwardedLocations.count==1,"forwarded injected callback contains one fresh fix");
+        REQUIRE(fabs(((CLLocation *)forwardedLocations.firstObject).coordinate.latitude-35)<1e-9,
+                "forwarded injected position stays on current route");
         REQUIRE(![objc_getAssociatedObject(forwardedDelegate, callbackMainThreadKey) boolValue],
                 "downstream fixture observed the background callback");
         pump(1.3);
@@ -406,7 +406,7 @@ int main(void) {
                 "periodic delivery retains the actual delegate's main run loop");
         CLLocation *latestTimed = currentLocation(firstManager);
         deliver(firstDelegate, firstManager, originals);
-        REQUIRE(currentLocation(firstManager) == latestTimed,
+        REQUIRE([currentLocation(firstManager).timestamp compare:latestTimed.timestamp]!=NSOrderedAscending,
                 "older native batch cannot regress the latest injected getter cache");
         invokeVoid(firstManager, @selector(stopUpdatingLocation));
 
@@ -496,6 +496,32 @@ int main(void) {
         REQUIRE([BLDStatusText() isEqual:frozen],"stopped timed progress remains frozen");
         REQUIRE(BLDStart(@[@[@36,@140]],0,4,&error),"manual start can replace timed replay");
         REQUIRE(![BLDStatusText() containsString:@"GPX時刻再生："],"manual restart clears timed metadata");BLDStop();
+        REQUIRE(BLDStart(@[@[@37,@141]],0,6,&error),"persisted active route starts");
+        REQUIRE(BLDRestoreSession(&error),"active session restores without user restart");
+        checkSample(currentLocation(firstManager),37,141,6,original.timestamp);
+        NSArray *oldGeneration=replacement;
+        REQUIRE(BLDStart(@[@[@38,@142]],0,6,&error),"new route generation starts");
+        deliver(firstDelegate,firstManager,oldGeneration);
+        REQUIRE(fabs(((CLLocation *)[objc_getAssociatedObject(firstDelegate,receivedKey) firstObject]).coordinate.latitude-38)<1e-9,"queued tagged fix from old route cannot reset new route");
+        objc_setAssociatedObject(firstManager,storedLocationKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        REQUIRE(currentLocation(firstManager)!=nil,"active route supplies location even when native getter is nil");
+        BLDSetResumeEnabled(NO);REQUIRE(!BLDRestoreSession(&error),"user may disable automatic restore");BLDSetResumeEnabled(YES);
+        BLDStop();REQUIRE(!BLDRestoreSession(&error),"explicit Stop persists across restore");
+        BLDSetBackgroundEnabled(YES);REQUIRE(BLDStart(@[@[@35,@139]],0,4,&error),"background continuity route starts");
+        invokeVoid(firstManager,@selector(startUpdatingLocation));deliver(firstDelegate,firstManager,originals);
+        NSUInteger stopsBefore=countFor(firstManager,stopCountKey);invokeVoid(firstManager,@selector(stopUpdatingLocation));
+        REQUIRE(countFor(firstManager,stopCountKey)==stopsBefore,"native lifecycle stop is deferred while background injection owns updates");
+        NSUInteger beforeHeld=countFor(firstDelegate,callbackCountKey);pump(1.3);
+        REQUIRE(countFor(firstDelegate,callbackCountKey)>beforeHeld,"held native subscription continues synthetic delivery");
+        BLDStop();REQUIRE(countFor(firstManager,stopCountKey)==stopsBefore+1,"explicit injection Stop releases deferred native stop exactly once");
+        BLDSetBackgroundEnabled(NO);REQUIRE(BLDStart(@[@[@36,@140]],0,4,&error),"GCD delivery route starts");
+        id gcdManager=[managerClass new],gcdDelegate=[firstClass new];assignDelegate(gcdManager,gcdDelegate);invokeVoid(gcdManager,@selector(startUpdatingLocation));
+        dispatch_queue_t appQueue=dispatch_queue_create("LocationManagerProvider.workQueue",DISPATCH_QUEUE_SERIAL);
+        dispatch_sync(appQueue,^{deliver(gcdDelegate,gcdManager,originals);});NSUInteger beforeGCD=countFor(gcdDelegate,callbackCountKey);
+        pump(1.4);dispatch_sync(appQueue,^{});
+        REQUIRE(countFor(gcdDelegate,callbackCountKey)>beforeGCD,"observed GCD queue receives periodic delivery without a running CFRunLoop");
+        REQUIRE(![objc_getAssociatedObject(gcdDelegate,callbackMainThreadKey) boolValue],"GCD callbacks stay on observed app context");
+        BLDStop();
         NSDictionary *result = @{
             @"status": @"passed", @"checks": @(checks),
             @"fixture": @"NSObject manager doubles and exact-name delegate classes",
@@ -505,7 +531,7 @@ int main(void) {
             @"app_binary_executed": @NO,
             @"covers": @[@"fail-closed installation", @"ABI rejection", @"idempotence",
                           @"disabled identity", @"route rejection", @"fixed replacement",
-                          @"default source metadata", @"preserved callback timestamps", @"unrelated delegate",
+                          @"default source metadata", @"stale native timestamp protection", @"unrelated delegate",
                           @"observed run-loop requirement", @"forwarded array identity",
                           @"background forwarding retains delivery loop",
                           @"periodic delivery", @"stop restoration"]

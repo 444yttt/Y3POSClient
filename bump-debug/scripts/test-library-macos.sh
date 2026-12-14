@@ -10,3 +10,8 @@ xcrun --sdk macosx clang -fobjc-arc -fmodules -fblocks -O2 -mmacosx-version-min=
  "$project_dir/BLDLibrary.m" "$project_dir/BLDReplay.m" "$project_dir/BLDRoute.c" "$project_dir/tests/library_harness.m" -o "$test_dir/library-tests"
 "$test_dir/library-tests" "$project_dir/tests/fixtures/timed-route.gpx" > "$project_dir/output/library-tests.json"
 cat "$project_dir/output/library-tests.json"
+
+xcrun --sdk macosx clang -fobjc-arc -fmodules -fblocks -O2 -mmacosx-version-min=12.0 -Wall -Wextra -Werror -framework Foundation \
+ "$project_dir/BLDSession.m" "$project_dir/BLDRoute.c" "$project_dir/tests/session_harness.m" -o "$test_dir/session-tests"
+"$test_dir/session-tests" > "$project_dir/output/session-tests.json"
+cat "$project_dir/output/session-tests.json"

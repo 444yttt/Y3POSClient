@@ -6,6 +6,10 @@ FOUNDATION_EXPORT BOOL BLDStart(NSArray<NSArray<NSNumber *> *> *points,
 FOUNDATION_EXPORT BOOL BLDStartTimed(NSArray<NSArray<NSNumber *> *> *points,
                                      NSArray<NSNumber *> *offsets, double accuracy, NSError * _Nullable * _Nullable error);
 FOUNDATION_EXPORT void BLDStop(void);
+FOUNDATION_EXPORT BOOL BLDResumeEnabled(void);
+FOUNDATION_EXPORT void BLDSetResumeEnabled(BOOL enabled);
+FOUNDATION_EXPORT BOOL BLDRestoreSession(NSError * _Nullable * _Nullable error);
+FOUNDATION_EXPORT void BLDCheckpointSession(void);
 FOUNDATION_EXPORT BOOL BLDIsEnabled(void);
 FOUNDATION_EXPORT void BLDSetBackgroundEnabled(BOOL enabled);
 FOUNDATION_EXPORT BOOL BLDBackgroundEnabled(void);

@@ -12,7 +12,7 @@ mkdir -p "$(dirname "$result_path")"
 xcrun --sdk macosx clang -fobjc-arc -fmodules -fblocks -O2 \
     -mmacosx-version-min=12.0 -Wall -Wextra -Werror -DBLD_TEST_HOST \
     -framework Foundation -framework CoreFoundation -framework CoreLocation \
-    "$project_dir/BLDLocationHooks.m" "$project_dir/BLDRoute.c" \
+    "$project_dir/BLDLocationHooks.m" "$project_dir/BLDSession.m" "$project_dir/BLDRoute.c" \
     "$project_dir/tests/hook_harness.m" -o "$test_dir/hook-tests"
 "$test_dir/hook-tests" > "$result_path"
 cat "$result_path"
