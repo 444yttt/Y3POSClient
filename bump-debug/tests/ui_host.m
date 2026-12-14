@@ -350,6 +350,12 @@ static void openDebugChecks(void) {
 }
 static NSUInteger manualAgeCommits, nativeAgeEdits;
 static NSString *lastConfirmedAge;
+@interface BLDEndEditingRemovesField : NSObject <UITextFieldDelegate>
+@property(nonatomic) BOOL removed;
+@end
+@implementation BLDEndEditingRemovesField
+- (void)textFieldDidEndEditing:(UITextField *)field{self.removed=YES;[field removeFromSuperview];}
+@end
 static void fixtureNativeAgeTap(id view,SEL selector) {
     (void)selector;
     UITextField *field=(UITextField *)find(view,^BOOL(UIView *v){return [v isKindOfClass:UITextField.class];});
@@ -390,11 +396,15 @@ static void ageContinuationChecks(dispatch_block_t completion) {
         NSString *trace=[BLDOnboardingDiagnostics() componentsJoinedByString:@"\n"];
         BOOL safeTrace=YES;
         for(NSString *event in BLDOnboardingDiagnostics())if([event containsString:@" age."] &&
-            [event rangeOfString:@"^t=[0-9.]+ age\\.(manual|edit) (length=[0-9]+|returned)$" options:NSRegularExpressionSearch].location==NSNotFound)safeTrace=NO;
+            [event rangeOfString:@"^t=[0-9.]+ age\\.(manual|edit) (length=[0-9]+|returned|cancelled)$" options:NSRegularExpressionSearch].location==NSNotFound)safeTrace=NO;
         check([trace containsString:@"age.manual length=2"] && safeTrace,@"age diagnostics contain counts without the entered age");
         BLDRefreshOnboardingControls(hostWindow,YES);
         check(confirm.superview==nil,@"age action leaves the hierarchy while the settings panel is presented");
         BLDRefreshOnboardingControls(hostWindow,NO);
+        waitFor(^BOOL{BLDRefreshOnboardingControls(hostWindow,NO);return confirm.enabled;},100,^{
+        BLDEndEditingRemovesField *delegate=[BLDEndEditingRemovesField new];field.delegate=delegate;
+        [field becomeFirstResponder];[confirm sendActionsForControlEvents:UIControlEventTouchUpInside];
+        check(delegate.removed && manualAgeCommits==1,@"editing-end teardown cannot invoke a stale native action");
         [navigation setViewControllers:@[] animated:NO];
         BLDRefreshOnboardingControls(hostWindow,NO);
         check(button(nil,@"bld.confirmNativeAge")==nil,@"empty native navigation does not retain a stale age action during teardown");
@@ -407,6 +417,7 @@ static void ageContinuationChecks(dispatch_block_t completion) {
             [content removeFromSuperview];
             [navigation willMoveToParentViewController:nil];[navigation.view removeFromSuperview];[navigation removeFromParentViewController];
             waitFor(^BOOL{return BLDNativeUIReady();},200,^{checkHost();completion();});
+        });
         });
     });
 }

@@ -185,15 +185,20 @@ static BLDOnboardingSupport *BLDSupport(void){static BLDOnboardingSupport *suppo
     self.button.hidden=panel;
 }
 - (void)confirmAge {
-    UIWindow *window=self.ageController.viewIfLoaded.window;NSUInteger budget=100;
-    if(!self.button.enabled || !BLDAgeDigits(self.field) || !window || BLDFindAgeController(window.rootViewController,window,&budget)!=self.ageController || self.field.window!=window)return;
-    budget=150;if(BLDFindAgeView(self.ageController.viewIfLoaded,&budget)!=self.ageView)return;
-    Method action=class_getInstanceMethod([self.ageView class],NSSelectorFromString(@"tapButton"));
+    UIViewController *controller=self.ageController;UIView *target=self.ageView;UITextField *field=self.field;
+    UIWindow *window=controller.viewIfLoaded.window;NSUInteger budget=100;
+    if(!self.button.enabled || !BLDAgeDigits(field) || !window || BLDFindAgeController(window.rootViewController,window,&budget)!=controller || field.window!=window)return;
+    budget=150;if(BLDFindAgeView(controller.viewIfLoaded,&budget)!=target)return;
+    Method action=class_getInstanceMethod([target class],NSSelectorFromString(@"tapButton"));
     if(!BLDVoidAction(action))return;
     self.submittedAt=NSProcessInfo.processInfo.systemUptime;self.button.enabled=NO;
-    BLDRecord([NSString stringWithFormat:@"age.manual length=%lu",(unsigned long)self.field.text.length]);
-    [self.field resignFirstResponder];
-    ((void (*)(id,SEL))method_getImplementation(action))(self.ageView,NSSelectorFromString(@"tapButton"));
+    BLDRecord([NSString stringWithFormat:@"age.manual length=%lu",(unsigned long)field.text.length]);
+    [field resignFirstResponder];
+    // Ending editing may itself advance native onboarding. Do not invoke an
+    // action on a detached view or submit a second time after that transition.
+    budget=100;
+    if(field.window!=window || !BLDAgeDigits(field) || BLDFindAgeController(window.rootViewController,window,&budget)!=controller){BLDRecord(@"age.manual cancelled");return;}
+    ((void (*)(id,SEL))method_getImplementation(action))(target,NSSelectorFromString(@"tapButton"));
     BLDRecord(@"age.manual returned");
 }
 @end
