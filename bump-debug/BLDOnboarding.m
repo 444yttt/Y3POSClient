@@ -113,6 +113,7 @@ static UIViewController *BLDFindAgeController(UIViewController *controller,UIWin
     UIView *view=controller.viewIfLoaded;
     if(!view || view.window!=window || view.hidden || view.alpha<=0.01)return nil;
     if(BLDAgeController(controller))return controller;
+    if([controller isKindOfClass:UINavigationController.class])return BLDFindAgeController(((UINavigationController *)controller).topViewController,window,budget);
     for(UIViewController *child in controller.childViewControllers){UIViewController *found=BLDFindAgeController(child,window,budget);if(found)return found;}
     return nil;
 }

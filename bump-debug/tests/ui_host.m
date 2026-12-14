@@ -339,7 +339,7 @@ static void openDebugChecks(void) {
                         [nativeAge becomeFirstResponder];
                         after(0.8, ^{
                             check(!button(nil,@"bld.dismissAppKeyboard").hidden,@"native keyboard close control returns outside settings");
-                            hiddenUIChecks(^{result(@"passed",@"native age handling untouched; library, timed replay, visibility/recovery, resume preference and original window verified");});
+                            hiddenUIChecks(^{result(@"passed",@"explicit native age confirmation, navigation diagnostics, saved replay and original window verified");});
                         });
                     });
                 });
@@ -397,11 +397,11 @@ static void ageContinuationChecks(dispatch_block_t completion) {
         BLDRefreshOnboardingControls(hostWindow,NO);
         [navigation setViewControllers:@[] animated:NO];
         BLDRefreshOnboardingControls(hostWindow,NO);
-        check(button(nil,@"bld.confirmNativeAge")==nil && !BLDHasNativeContent(hostWindow),@"empty native navigation does not retain stale age actions or claim ready content");
+        check(button(nil,@"bld.confirmNativeAge")==nil,@"empty native navigation does not retain a stale age action during teardown");
         trace=[BLDOnboardingDiagnostics() componentsJoinedByString:@"\n"];
         check([trace containsString:@"nav.set count=0"],@"native empty-stack transition is recorded without changing it");
         after(1.2,^{
-            check(!BLDNativeUIReady(),@"empty native stack keeps replay pending");
+            check(!BLDHasNativeContent(hostWindow) && !BLDNativeUIReady(),@"settled empty native stack has no ready content and keeps replay pending");
             UILabel *content=[[UILabel alloc] initWithFrame:CGRectMake(20,100,250,80)];content.text=@"Direct native content";[navigation.view addSubview:content];
             check(BLDHasNativeContent(hostWindow),@"direct native content is recognized even when a custom navigation container has no stack");
             [content removeFromSuperview];

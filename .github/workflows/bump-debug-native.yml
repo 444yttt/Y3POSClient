@@ -6,6 +6,11 @@ on:
       - 'bump-debug/**'
       - '.github/workflows/bump-debug-native.yml'
   workflow_dispatch:
+    inputs:
+      onboarding_only:
+        description: Build ARM64 and run UIKit checks; reuse unchanged location-engine checks
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -25,12 +30,16 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install authenticated input test dependency
+        if: ${{ inputs.onboarding_only != true }}
         run: python3 -m pip install --disable-pip-version-check cryptography==50.0.0 unicorn==2.1.4
       - name: Test route engine and IPA packaging
+        if: ${{ inputs.onboarding_only != true }}
         run: python3 -m unittest discover -s tests -v
       - name: Exercise callback injection and restoration
+        if: ${{ inputs.onboarding_only != true }}
         run: bash scripts/test-hooks-macos.sh
       - name: Exercise local library and file parsers
+        if: ${{ inputs.onboarding_only != true }}
         run: bash scripts/test-library-macos.sh
       - name: Build ARM64 iOS library
         run: bash scripts/ci-native.sh
