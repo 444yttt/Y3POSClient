@@ -1,6 +1,6 @@
 Bump in-process synthetic location feed
 
-Open 位置テスト inside Bump. Enter latitude,longitude lines, speed(m/s) and accuracy(m). Start/update the feed or stop it inside the same screen. One point is fixed; multiple points follow a great-circle route. Stops at the final point. Active sessions restore on launch by default; explicit Stop is persisted. Disable 再起動時に再開 to opt out.
+Open 位置テスト inside Bump. Enter latitude,longitude lines, speed(m/s) and accuracy(m). Start/update the feed or stop it inside the same screen. One point is fixed; multiple points follow a great-circle route. Stops at the final point. SafeStartup leaves hooks and the feed disabled at launch. Use 保存した再生を再開 to resume saved playback manually. Explicit Stop is persisted. See LIVECONTAINER.md for the preserved-identity guest package.
 
 This implementation directly substitutes only the two pinned Bump location callbacks and getter paths. While active, native batches are replaced by one current synthetic fix so old GPS timestamps cannot rewind playback. Periodic synthetic fixes are delivered only to a Bump manager that requested updates, on its observed delivery loop or actual provider work queue. Getters sample the current route even when the native location is nil. Queued updates cannot cross stop/restart generations. Other managers and other apps are unaffected. Stop restores original future callbacks/getter; Bump may retain an old cached position until it reads/receives an update.
 

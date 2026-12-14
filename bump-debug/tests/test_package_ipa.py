@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import warnings
 import zipfile
 
@@ -168,6 +169,47 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
         result = subprocess.run([sys.executable, str(MODULE_PATH), "--sha256", "0" * 64], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
+
+    def test_livecontainer_preserves_native_identity_path_and_all_bundle_configuration(self):
+        contract = self.create_archive(extra=[
+            (pack.APP_PATH + "/PlugIns/Test.appex/Info.plist", plistlib.dumps({
+                "CFBundleIdentifier": "co.amo.ios.location.test", "APP_GROUP_ID": "group.co.amo"})),
+        ])
+        # Exercise the production-contract branch: this mode must skip the
+        # identity patch even for the exact pinned input, not only fixtures.
+        with mock.patch.object(pack, "PINNED_INPUT", contract), mock.patch.object(pack, "_patch_app_identity", side_effect=AssertionError("must preserve native startup")):
+            receipt = pack.package_ipa(self.source, self.library, self.output, mode="livecontainer")
+        self.assertEqual(receipt["packaging_mode"], "livecontainer")
+        self.assertEqual(receipt["main_patch"]["app_recognition"]["status"], "original code preserved")
+        self.assertIn("LiveContainer", receipt["signature"])
+        with zipfile.ZipFile(self.source) as source, zipfile.ZipFile(self.output) as output:
+            for name in source.namelist():
+                if name.endswith("Info.plist"):
+                    self.assertEqual(source.read(name), output.read(name))
+            self.assertEqual(source.read(pack.APP_PATH + "/Location")[512:], output.read(pack.APP_PATH + "/Location")[512:])
+
+    def test_standalone_mode_still_applies_native_identity_patch(self):
+        contract = self.create_archive()
+        with mock.patch.object(pack, "PINNED_INPUT", contract), mock.patch.object(pack, "_patch_app_identity", side_effect=lambda data: (data, {"status": "applied"})) as patch:
+            receipt = pack.package_ipa(self.source, self.library, self.output)
+        patch.assert_called_once()
+        self.assertEqual(receipt["packaging_mode"], "resign")
+        self.assertEqual(receipt["main_patch"]["app_recognition"]["status"], "applied")
+
+    def test_livecontainer_cannot_override_pinned_input_hash(self):
+        self.create_archive()
+        with self.assertRaisesRegex(pack.PackagingError, "pinned Bump input"):
+            pack.package_ipa(self.source, self.library, self.output, mode="livecontainer")
+        result = subprocess.run([sys.executable, str(MODULE_PATH), str(self.source), str(self.library), str(self.output), "--mode", "livecontainer"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pinned Bump input", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_invalid_packaging_mode_rejected(self):
+        contract = self.create_archive()
+        with self.assertRaisesRegex(pack.PackagingError, "Unsupported packaging mode"):
+            pack._package_ipa(self.source, self.library, self.output, contract=contract, mode="unknown")
+        self.assertFalse(self.output.exists())
 
     def test_wrong_bundle_version_and_build_rejected_even_with_matching_hash(self):
         for key in ("CFBundleIdentifier", "CFBundleShortVersionString", "CFBundleVersion"):

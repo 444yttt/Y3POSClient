@@ -248,8 +248,10 @@ def _is_signature_metadata(name: str) -> bool:
     return "_CodeSignature" in parts or bool(parts and parts[-1] == "embedded.mobileprovision")
 
 
-def _package_ipa(source: Path, library: Path, output: Path, *, contract: _InputContract):
+def _package_ipa(source: Path, library: Path, output: Path, *, contract: _InputContract, mode: str = "resign"):
     """Internal packaging implementation; tests supply their own synthetic contract."""
+    if mode not in ("resign", "livecontainer"):
+        raise PackagingError("Unsupported packaging mode")
     source, library, output = map(Path, (source, library, output))
     if output.resolve() in (source.resolve(), library.resolve()):
         raise PackagingError("Output must differ from both input files")
@@ -287,7 +289,12 @@ def _package_ipa(source: Path, library: Path, output: Path, *, contract: _InputC
             except KeyError as error:
                 raise PackagingError("Missing root executable") from error
             patched_main, main_patch = _patch_macho(main_bytes, inject=True)
-            if contract == PINNED_INPUT:
+            if mode == "livecontainer":
+                # LiveContainer supplies the guest's original bundle identity and
+                # handles its signing. Do not force the native GalaxyApps key to
+                # compensate for the different ID used by standalone re-signing.
+                main_patch["app_recognition"] = {"status": "original code preserved"}
+            elif contract == PINNED_INPUT:
                 patched_main, recognition = _patch_app_identity(patched_main)
                 main_patch["app_recognition"] = recognition
             output.parent.mkdir(parents=True, exist_ok=True)
@@ -321,6 +328,7 @@ def _package_ipa(source: Path, library: Path, output: Path, *, contract: _InputC
             temporary = None
         return {
             "schema_version": 1,
+            "packaging_mode": mode,
             "file": output.name,
             "sha256": digest,
             "bytes": output.stat().st_size,
@@ -335,7 +343,9 @@ def _package_ipa(source: Path, library: Path, output: Path, *, contract: _InputC
             "main_patch": main_patch,
             "dylib_patch": library_patch,
             "removed_signing_metadata_count": len(removed),
-            "signature": "unsigned; requires complete nested-code re-signing",
+            "signature": ("unsigned; import into LiveContainer for guest signing"
+                          if mode == "livecontainer" else
+                          "unsigned; requires complete nested-code re-signing"),
             "runtime_validation": "not performed",
             "device_installation": "not tested",
             "scratch_function": "not tested",
@@ -345,9 +355,9 @@ def _package_ipa(source: Path, library: Path, output: Path, *, contract: _InputC
             temporary.unlink(missing_ok=True)
 
 
-def package_ipa(source: Path, library: Path, output: Path):
+def package_ipa(source: Path, library: Path, output: Path, *, mode: str = "resign"):
     """Only the exact user-provided Bump input is accepted by the public API."""
-    return _package_ipa(source, library, output, contract=PINNED_INPUT)
+    return _package_ipa(source, library, output, contract=PINNED_INPUT, mode=mode)
 
 
 def main(argv=None):
@@ -355,9 +365,11 @@ def main(argv=None):
     parser.add_argument("source", type=Path)
     parser.add_argument("dylib", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--mode", choices=("resign", "livecontainer"), default="resign",
+                        help="livecontainer preserves the original startup code and bundle configuration")
     args = parser.parse_args(argv)
     try:
-        receipt = package_ipa(args.source, args.dylib, args.output)
+        receipt = package_ipa(args.source, args.dylib, args.output, mode=args.mode)
     except (PackagingError, OSError, zipfile.BadZipFile, RuntimeError) as error:
         parser.exit(1, f"Bump packaging failed: {error}\n")
     print(json.dumps(receipt, indent=2))
