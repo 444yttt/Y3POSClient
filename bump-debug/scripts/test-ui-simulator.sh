@@ -31,7 +31,9 @@ matching=[v for v in r if int(v['version'].split('.')[0])==sdk_major]
 if matching:r=matching
 print('UIKit test runtime:',r[-1]['identifier'],'SDK:',sys.argv[2])
 t=json.loads((p/'types.json').read_text())['devicetypes']
-choices=[x for x in t if '.iPad-' in x['identifier']] if sys.argv[3].startswith('ipad') else [x for x in t if x['identifier'] in ('com.apple.CoreSimulator.SimDeviceType.iPhone-16','com.apple.CoreSimulator.SimDeviceType.iPhone-15')]
+supported={v['identifier'] for v in r[-1].get('supportedDeviceTypes',[])}
+t=[v for v in t if not supported or v['identifier'] in supported]
+choices=[x for x in t if '.iPad-' in x['identifier'] and ('M4' in x['identifier'] or 'iPad-Air' in x['identifier'])] if sys.argv[3].startswith('ipad') else [x for x in t if x['identifier'] in ('com.apple.CoreSimulator.SimDeviceType.iPhone-16','com.apple.CoreSimulator.SimDeviceType.iPhone-15')]
 assert choices,'No supported simulator type'
 print('UI form factor:',sys.argv[3],choices[0]['identifier'])
 (p/'runtime').write_text(r[-1]['identifier']);(p/'type').write_text(choices[0]['identifier'])
