@@ -722,7 +722,6 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
 @property(nonatomic,weak) UINavigationItem *settingsItem;
 @property(nonatomic,weak) UIViewController *stableRoot;
 @property(nonatomic) NSTimeInterval readySince;
-@property(nonatomic) NSTimeInterval lastReadinessCheck;
 @property(nonatomic) NSTimeInterval lastResourcePoll;
 @property(nonatomic) BOOL closing;
 @property(nonatomic, strong) NSArray<NSLayoutConstraint *> *buttonConstraints;
@@ -797,7 +796,6 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
             BLDRecordLifecycle(@"didEnterBackground", YES);
         } else if ([note.name isEqual:UIApplicationWillEnterForegroundNotification]) {
             BLDRecordLifecycle(@"willEnterForeground", NO);
-            self.lastReadinessCheck = 0;
             [self startPolling];
         }
         if ([note.name isEqualToString:UISceneDidDisconnectNotification] && self.window.windowScene == note.object) {
@@ -842,16 +840,12 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     if (self.stableRoot != window.rootViewController) {
         self.stableRoot = window.rootViewController;
         self.readySince = 0;
-        self.lastReadinessCheck = 0;
         BLDSetNativeUIReady(NO);
     }
     // The debug presentation can attach views to the same window. Measure
     // readiness only with the native UI exposed, before or after the panel.
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (self.navigation) BLDRefreshOnboardingControls(nil, YES);
-    if (!self.navigation && (!BLDNativeUIReady() || now - self.lastReadinessCheck >= 5)) {
-        self.lastReadinessCheck = now;
-        BLDRefreshOnboardingControls(window, NO);
+    BLDRefreshOnboardingControls(window, self.navigation != nil);
+    if (!self.navigation) {
         NSUInteger budget = 400;
         BOOL onboarding = BLDHasOnboardingView(window.rootViewController.viewIfLoaded, window, &budget);
         BOOL content = BLDHasNativeContent(window);
