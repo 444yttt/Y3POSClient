@@ -30,8 +30,15 @@ NSDictionary *BLDRouteDetails(NSArray *points,NSDictionary *timeline){
         if(j>i){double begin=[times[i] doubleValue],duration=[times[j] doubleValue]-begin;dwell+=duration;
             NSString *name=[NSString stringWithFormat:@"滞在%lu",(unsigned long)stops.count+1];
             double best=DBL_MAX;
-            for(NSDictionary *w in timeline[@"waypoints"]){double d=distance(points[i],w[@"point"]);id time=w[@"offset"];double dt=time?fabs([time doubleValue]-begin):0;
-                if(d<=250 && dt<=1 && d<best){best=d;name=w[@"name"];}}
+            double latitude = [points[i][0] doubleValue];
+            for (NSDictionary *waypoint in timeline[@"waypoints"]) {
+                id time = waypoint[@"offset"];
+                if (time && fabs([time doubleValue] - begin) > 1) continue;
+                NSArray *point = waypoint[@"point"];
+                if (fabs([point[0] doubleValue] - latitude) > 0.003) continue;
+                double metres = distance(points[i], point);
+                if (metres <= 250 && metres < best) { best = metres; name = waypoint[@"name"]; }
+            }
             [stops addObject:@{@"name":name,@"point":points[i],@"start":@(begin),@"duration":@(duration),@"distanceM":cumulative[i]}];
         }i=j+1;
     }

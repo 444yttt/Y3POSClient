@@ -133,7 +133,19 @@ NSData *BLDReadImportURL(NSURL *url,NSError **error) {
             for(NSString *kind in @[@"routes",@"places",@"history"]){
                 id rows=valid?root[kind]:nil;if(![rows isKindOfClass:NSArray.class] || [rows count]>1000){valid=NO;break;}
                 for(id row in rows){
-                    if(![row isKindOfClass:NSDictionary.class] || ![row[@"id"] isKindOfClass:NSString.class] || ![row[@"name"] isKindOfClass:NSString.class] || ![row[@"coordinates"] isKindOfClass:NSString.class] || ![row[@"speed"] isKindOfClass:NSNumber.class] || ![row[@"accuracy"] isKindOfClass:NSNumber.class] || ![row[@"createdAt"] isKindOfClass:NSNumber.class] || !BLDParseCoordinates(row[@"coordinates"],BLD_ROUTE_MAX_POINTS,NULL) || (row[@"timeline"] && !BLDValidateTimeline(BLDParseCoordinates(row[@"coordinates"],10000,NULL),row[@"timeline"],NULL)) || !isfinite([row[@"speed"] doubleValue]) || [row[@"speed"] doubleValue]<0 || !isfinite([row[@"accuracy"] doubleValue]) || [row[@"accuracy"] doubleValue]<=0){valid=NO;break;}
+                    if (![row isKindOfClass:NSDictionary.class] || ![row[@"id"] isKindOfClass:NSString.class] ||
+                        ![row[@"name"] isKindOfClass:NSString.class] || ![row[@"coordinates"] isKindOfClass:NSString.class] ||
+                        ![row[@"speed"] isKindOfClass:NSNumber.class] || ![row[@"accuracy"] isKindOfClass:NSNumber.class] ||
+                        ![row[@"createdAt"] isKindOfClass:NSNumber.class] || !isfinite([row[@"speed"] doubleValue]) ||
+                        [row[@"speed"] doubleValue] < 0 || !isfinite([row[@"accuracy"] doubleValue]) || [row[@"accuracy"] doubleValue] <= 0) {
+                        valid = NO;
+                        break;
+                    }
+                    NSArray *points = BLDParseCoordinates(row[@"coordinates"], BLD_ROUTE_MAX_POINTS, NULL);
+                    if (!points || (row[@"timeline"] && !BLDValidateTimeline(points, row[@"timeline"], NULL))) {
+                        valid = NO;
+                        break;
+                    }
                 }
             }
             if(valid)_state=root;else _loadError=error?:BLDLibraryError(@"保存データを読み取れません。元ファイルは変更していません。");
@@ -153,6 +165,7 @@ NSData *BLDReadImportURL(NSURL *url,NSError **error) {
     [self.url setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:NULL];self.state=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];return YES;
 }
 - (BOOL)saveDraft:(NSDictionary *)draft error:(NSError **)error {
+    @synchronized(self) { if ([self.state[@"draft"] isEqual:draft]) return YES; }
     NSMutableDictionary *clean=[NSMutableDictionary dictionary];
     for(NSString *key in @[@"coordinates",@"speed",@"accuracy"]){id value=draft[key];if(![value isKindOfClass:NSString.class] || [value length]>([key isEqual:@"coordinates"]?320000:64))return fail(error,@"入力の保存サイズを確認してください。");clean[key]=value;}
     clean[@"background"]=[draft[@"background"] isKindOfClass:NSNumber.class]?@([draft[@"background"] boolValue]):@YES;

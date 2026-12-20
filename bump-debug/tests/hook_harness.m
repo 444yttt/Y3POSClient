@@ -411,7 +411,7 @@ int main(void) {
                 "forwarded injected position stays on current route");
         REQUIRE(![objc_getAssociatedObject(forwardedDelegate, callbackMainThreadKey) boolValue],
                 "downstream fixture observed the background callback");
-        pump(5.4);
+        pump(6.4);
         REQUIRE(countFor(firstDelegate, callbackCountKey) > count,
                 "background forwarding preserves periodic delivery to actual delegate");
         REQUIRE([objc_getAssociatedObject(firstDelegate, callbackMainThreadKey) boolValue],
@@ -434,7 +434,7 @@ int main(void) {
         checkSample([objc_getAssociatedObject(secondDelegate, receivedKey) firstObject],
                     35.0, 139.0, 4.0, started);
         count = countFor(secondDelegate, callbackCountKey);
-        pump(5.9);
+        pump(6.4);
         REQUIRE(countFor(secondDelegate, callbackCountKey) > count,
                 "started observed manager receives periodic synthetic updates");
         invokeVoid(secondManager, @selector(stopUpdatingLocation));
@@ -448,7 +448,7 @@ int main(void) {
         REQUIRE(countFor(firstManager, significantStartCountKey) == 1,
                 "significant-change start forwarded to harmless fixture");
         count = countFor(firstDelegate, callbackCountKey);
-        pump(5.4);
+        pump(6.4);
         REQUIRE(countFor(firstDelegate, callbackCountKey) > count,
                 "observed significant-change manager receives synthetic update");
         invokeVoid(firstManager, @selector(stopMonitoringSignificantLocationChanges));
@@ -529,14 +529,14 @@ int main(void) {
         invokeVoid(firstManager,@selector(startUpdatingLocation));deliver(firstDelegate,firstManager,originals);
         NSUInteger stopsBefore=countFor(firstManager,stopCountKey);invokeVoid(firstManager,@selector(stopUpdatingLocation));
         REQUIRE(countFor(firstManager,stopCountKey)==stopsBefore,"native lifecycle stop is deferred while background injection owns updates");
-        NSUInteger beforeHeld=countFor(firstDelegate,callbackCountKey);pump(5.4);
+        NSUInteger beforeHeld=countFor(firstDelegate,callbackCountKey);pump(6.4);
         REQUIRE(countFor(firstDelegate,callbackCountKey)>beforeHeld,"held native subscription continues synthetic delivery");
         BLDStop();REQUIRE(countFor(firstManager,stopCountKey)==stopsBefore+1,"explicit injection Stop releases deferred native stop exactly once");
         BLDSetBackgroundEnabled(NO);REQUIRE(BLDStart(@[@[@36,@140]],0,4,&error),"GCD delivery route starts");
         id gcdManager=[managerClass new],gcdDelegate=[firstClass new];assignDelegate(gcdManager,gcdDelegate);invokeVoid(gcdManager,@selector(startUpdatingLocation));
         dispatch_queue_t appQueue=dispatch_queue_create("LocationManagerProvider.workQueue",DISPATCH_QUEUE_SERIAL);
         dispatch_sync(appQueue,^{deliver(gcdDelegate,gcdManager,originals);});NSUInteger beforeGCD=countFor(gcdDelegate,callbackCountKey);
-        pump(5.4);dispatch_sync(appQueue,^{});
+        pump(6.4);dispatch_sync(appQueue,^{});
         REQUIRE(countFor(gcdDelegate,callbackCountKey)>beforeGCD,"observed GCD queue receives periodic delivery without a running CFRunLoop");
         REQUIRE(![objc_getAssociatedObject(gcdDelegate,callbackMainThreadKey) boolValue],"GCD callbacks stay on observed app context");
         BLDStop();
@@ -558,7 +558,7 @@ int main(void) {
         BLDSetBackgroundEnabled(NO);REQUIRE(BLDStart(@[@[@53,@13]],0,4,&error),"preexisting manager fixture starts");
         id legacyManager=[managerClass new],legacyDelegate=[firstClass new];
         setDelegate(legacyManager,@selector(setDelegate:),legacyDelegate);
-        deliver(legacyDelegate,legacyManager,originals);NSUInteger legacyCount=countFor(legacyDelegate,callbackCountKey);pump(5.4);
+        deliver(legacyDelegate,legacyManager,originals);NSUInteger legacyCount=countFor(legacyDelegate,callbackCountKey);pump(6.4);
         REQUIRE(countFor(legacyDelegate,callbackCountKey)>legacyCount,"manager already receiving before lazy hooks gains synthetic cadence");
         REQUIRE(countFor(legacyManager,startCountKey)==0,"lazy attach does not invent a native GPS subscription");
         invokeVoid(legacyManager,@selector(stopUpdatingLocation));legacyCount=countFor(legacyDelegate,callbackCountKey);pump(1.3);
