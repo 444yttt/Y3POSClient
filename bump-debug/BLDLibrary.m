@@ -1,5 +1,6 @@
 #import "BLDLibrary.h"
 #import "BLDReplay.h"
+#import "BLDRoute.h"
 #import <TargetConditionals.h>
 #include <math.h>
 static const NSUInteger BLDImportLimit=2*1024*1024;
@@ -132,14 +133,14 @@ NSData *BLDReadImportURL(NSURL *url,NSError **error) {
             for(NSString *kind in @[@"routes",@"places",@"history"]){
                 id rows=valid?root[kind]:nil;if(![rows isKindOfClass:NSArray.class] || [rows count]>1000){valid=NO;break;}
                 for(id row in rows){
-                    if(![row isKindOfClass:NSDictionary.class] || ![row[@"id"] isKindOfClass:NSString.class] || ![row[@"name"] isKindOfClass:NSString.class] || ![row[@"coordinates"] isKindOfClass:NSString.class] || ![row[@"speed"] isKindOfClass:NSNumber.class] || ![row[@"accuracy"] isKindOfClass:NSNumber.class] || ![row[@"createdAt"] isKindOfClass:NSNumber.class] || !BLDParseCoordinates(row[@"coordinates"],row[@"timeline"]?10000:256,NULL) || (row[@"timeline"] && !BLDValidateTimeline(BLDParseCoordinates(row[@"coordinates"],10000,NULL),row[@"timeline"],NULL)) || !isfinite([row[@"speed"] doubleValue]) || [row[@"speed"] doubleValue]<0 || !isfinite([row[@"accuracy"] doubleValue]) || [row[@"accuracy"] doubleValue]<=0){valid=NO;break;}
+                    if(![row isKindOfClass:NSDictionary.class] || ![row[@"id"] isKindOfClass:NSString.class] || ![row[@"name"] isKindOfClass:NSString.class] || ![row[@"coordinates"] isKindOfClass:NSString.class] || ![row[@"speed"] isKindOfClass:NSNumber.class] || ![row[@"accuracy"] isKindOfClass:NSNumber.class] || ![row[@"createdAt"] isKindOfClass:NSNumber.class] || !BLDParseCoordinates(row[@"coordinates"],BLD_ROUTE_MAX_POINTS,NULL) || (row[@"timeline"] && !BLDValidateTimeline(BLDParseCoordinates(row[@"coordinates"],10000,NULL),row[@"timeline"],NULL)) || !isfinite([row[@"speed"] doubleValue]) || [row[@"speed"] doubleValue]<0 || !isfinite([row[@"accuracy"] doubleValue]) || [row[@"accuracy"] doubleValue]<=0){valid=NO;break;}
                 }
             }
             if(valid)_state=root;else _loadError=error?:BLDLibraryError(@"保存データを読み取れません。元ファイルは変更していません。");
         }
     }return self;
 }
-- (NSDictionary *)snapshot { @synchronized(self){NSData *data=[NSJSONSerialization dataWithJSONObject:self.state options:0 error:NULL];return [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];} }
+- (NSDictionary *)snapshot { @synchronized(self) { return self.state; } }
 - (BOOL)commit:(NSDictionary *)state error:(NSError **)error {
     if(self.loadError){if(error)*error=self.loadError;return NO;}
     NSData *data=[NSJSONSerialization dataWithJSONObject:state options:0 error:error];if(!data || data.length>BLDImportLimit)return fail(error,@"保存データが2MBを超えています。");
@@ -157,7 +158,7 @@ NSData *BLDReadImportURL(NSURL *url,NSError **error) {
     clean[@"background"]=[draft[@"background"] isKindOfClass:NSNumber.class]?@([draft[@"background"] boolValue]):@YES;
     if(draft[@"timeline"]){NSArray *points=BLDParseCoordinates(clean[@"coordinates"],10000,error);if(!BLDValidateTimeline(points,draft[@"timeline"],error))return NO;clean[@"timeline"]=draft[@"timeline"];}
     if(draft[@"timedEnabled"])clean[@"timedEnabled"]=@([draft[@"timedEnabled"] boolValue]);
-    @synchronized(self){NSMutableDictionary *next=[self.state mutableCopy];next[@"draft"]=clean;return [self commit:next error:error];}
+    @synchronized(self){if([self.state[@"draft"] isEqual:clean])return YES;NSMutableDictionary *next=[self.state mutableCopy];next[@"draft"]=clean;return [self commit:next error:error];}
 }
 - (BOOL)addTo:(NSString *)collection name:(NSString *)name points:(NSArray *)points speed:(double)speed accuracy:(double)accuracy error:(NSError **)error {
     return [self addTo:collection name:name points:points timeline:nil speed:speed accuracy:accuracy error:error];
@@ -165,7 +166,7 @@ NSData *BLDReadImportURL(NSURL *url,NSError **error) {
 - (BOOL)addTo:(NSString *)collection name:(NSString *)name points:(NSArray *)points timeline:(NSDictionary *)timeline speed:(double)speed accuracy:(double)accuracy error:(NSError **)error {
     if(![@[@"routes",@"places",@"history"] containsObject:collection])return fail(error,@"保存先の種類が不正です。");
     name=[name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if(!name.length || name.length>80 || points.count==0 || points.count>(timeline?10000:256) || !isfinite(speed) || speed<0 || !isfinite(accuracy) || accuracy<=0)return fail(error,@"名前は1〜80文字、手動経路256地点・時刻付き経路10000地点までです。");
+    if(!name.length || name.length>80 || points.count==0 || points.count>BLD_ROUTE_MAX_POINTS || !isfinite(speed) || speed<0 || !isfinite(accuracy) || accuracy<=0)return fail(error,@"名前は1〜80文字、経路は10000地点までです。");
     if([collection isEqual:@"places"] && points.count!=1)return fail(error,@"地点保存は1地点を指定してください。");
     for(id pair in points)if(!validPair(pair))return fail(error,@"保存する緯度・経度を確認してください。");
     if(timeline && !BLDValidateTimeline(points,timeline,error))return NO;

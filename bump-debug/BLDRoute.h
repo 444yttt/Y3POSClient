@@ -7,8 +7,8 @@
 extern "C" {
 #endif
 
-#define BLD_ROUTE_MAX_POINTS 256
-#define BLD_TIMED_MAX_POINTS 10000
+#define BLD_ROUTE_MAX_POINTS 10000
+#define BLD_TIMED_MAX_POINTS BLD_ROUTE_MAX_POINTS
 
 typedef struct {
     double latitude;
@@ -26,6 +26,15 @@ int BLDPointIsValid(BLDPoint point);
 
 /* Great-circle metres on a mean-radius sphere. Invalid input returns NAN. */
 double BLDDistance(BLDPoint a, BLDPoint b);
+
+/* Validate once and fill caller-owned cumulative distances. Offsets are optional. */
+int BLDPrepareRoute(const BLDPoint *points, const double *offsets, size_t count,
+                    double *distances);
+
+/* Sample an immutable prepared route in O(log count). Index is zero-based. */
+int BLDIndexedRouteSample(const BLDPoint *points, const double *offsets,
+                          const double *distances, size_t count, double speed,
+                          double elapsed, BLDSample *sample, size_t *index);
 
 /*
  * Sample a path at a nonnegative elapsed number of monotonic seconds.

@@ -2,6 +2,7 @@
 #import "BLDLibrary.h"
 #import "BLDReplay.h"
 #import "BLDOnboarding.h"
+#import "BLDRoute.h"
 #import <Security/Security.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <UIKit/UIKit.h>
@@ -9,6 +10,7 @@
 
 static CGRect BLDLastKeyboardFrame;
 static BOOL BLDKeyboardVisible;
+static BOOL BLDOverlayPolling;
 static NSString *BLDPrePanelDiagnostics;
 static void BLDAppendNativeControls(UIView *view, UIWindow *window, NSMutableArray<NSString *> *lines, NSUInteger *visited, NSUInteger *recorded) {
     if (!view || *visited >= 150 || *recorded >= 24) return;
@@ -59,8 +61,9 @@ static void BLDAppendControllers(UIViewController *controller,UIWindow *window,N
     if(controller.presentedViewController)BLDAppendControllers(controller.presentedViewController,window,lines,seen,depth+1);
 }
 static NSString *BLDRawScreenDiagnostics(void) {
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v11-startup-diagnostics"];
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v12-gpx-replay"];
     [lines addObjectsFromArray:BLDOnboardingDiagnostics()];
+    [lines addObject:[NSString stringWithFormat:@"画面監視タイマー稼働数：%d", BLDOverlayPolling]];
     [lines addObject:BLDGroupResolutionStatus()];
     NSDictionary *hostInfo=NSBundle.mainBundle.infoDictionary;
     [lines addObject:[NSString stringWithFormat:@"hostBundle=%@ supportedHost=%d",hostInfo[@"CFBundleIdentifier"] ?: @"none",BLDIsSupportedBundleInfo(hostInfo)]];
@@ -193,8 +196,10 @@ static NSString *BLDProbeKeychain(NSString *group) {
 @property(nonatomic, strong) UIBarButtonItem *nextInput;
 @property(nonatomic, strong) UIButton *diagnosticToggle;
 @property(nonatomic, strong) UIButton *diagnosticCopy;
+@property(nonatomic) NSTimeInterval lastDiagnosticRefresh;
 @property(nonatomic, strong) UIButton *startButton;
 @property(nonatomic, strong) UIButton *stopButton;
+@property(nonatomic, strong) UIButton *pauseButton;
 @property(nonatomic,strong) BLDLibrary *library;
 @property(nonatomic,strong) UISwitch *backgroundSwitch;
 @property(nonatomic,strong) UISwitch *controlsSwitch;
@@ -208,6 +213,7 @@ static NSString *BLDProbeKeychain(NSString *group) {
 @property(nonatomic,strong) NSDictionary *timeline;
 @property(nonatomic,strong) UISegmentedControl *playbackMode;
 @property(nonatomic,strong) UILabel *routeSummary;
+@property(nonatomic,strong) NSDictionary *routeDetails;
 - (void)loadRecord:(NSDictionary *)item;
 - (void)importURL:(NSURL *)url;
 - (void)saveRouteNamed:(NSString *)name;
@@ -321,7 +327,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     UIStackView *backgroundRow=[[UIStackView alloc] init];backgroundRow.axis=UILayoutConstraintAxisHorizontal;backgroundRow.alignment=UIStackViewAlignmentCenter;backgroundRow.spacing=12;
     [backgroundRow addArrangedSubview:BLDLabel(@"バックグラウンドで継続",UIFontTextStyleBody)];
     self.backgroundSwitch=[[UISwitch alloc] init];self.backgroundSwitch.accessibilityIdentifier=@"bld.backgroundEnabled";
-    id preference=[self.library snapshot][@"draft"][@"background"];self.backgroundSwitch.on=preference?[preference boolValue]:YES;
+    id preference=[self.library snapshot][@"draft"][@"background"];self.backgroundSwitch.on=(BLDIsEnabled() || BLDIsPaused()) ? BLDBackgroundEnabled() : (preference ? [preference boolValue] : YES);
     [self.backgroundSwitch addTarget:self action:@selector(backgroundChanged) forControlEvents:UIControlEventValueChanged];
     [backgroundRow addArrangedSubview:self.backgroundSwitch];[stack addArrangedSubview:backgroundRow];
     UIStackView *visibleRow=[[UIStackView alloc] init];visibleRow.axis=UILayoutConstraintAxisHorizontal;visibleRow.alignment=UIStackViewAlignmentCenter;visibleRow.spacing=12;
@@ -330,9 +336,17 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     [self.controlsSwitch addTarget:self action:@selector(visibilityChangedAction) forControlEvents:UIControlEventValueChanged];[visibleRow addArrangedSubview:self.controlsSwitch];[stack addArrangedSubview:visibleRow];
     [stack addArrangedSubview:BLDLabel(@"非表示でも注入は続きます。アプリ画面を2本指で長押しすると設定を開けます。標準の設定画面がある場合は「位置設定」からも開けます。",UIFontTextStyleFootnote)];
     UIButton *resumeSaved=[UIButton buttonWithType:UIButtonTypeSystem];resumeSaved.configuration=[UIButtonConfiguration tintedButtonConfiguration];[resumeSaved setTitle:@"保存した再生を再開" forState:UIControlStateNormal];resumeSaved.accessibilityIdentifier=@"bld.resumeSaved";[resumeSaved addTarget:self action:@selector(resumeSavedSession) forControlEvents:UIControlEventTouchUpInside];[stack addArrangedSubview:resumeSaved];
-    [stack addArrangedSubview:BLDLabel(@"この復旧版は起動時に自動注入しません。Bumpの初期設定を終えてから「開始・更新」または「保存した再生を再開」を押してください。経路・履歴は削除しません。",UIFontTextStyleFootnote)];
+    UIStackView *resumeRow = [[UIStackView alloc] init];
+    resumeRow.alignment = UIStackViewAlignmentCenter;
+    resumeRow.spacing = 12;
+    [resumeRow addArrangedSubview:BLDLabel(@"再起動後に再生を復旧", UIFontTextStyleBody)];
+    self.resumeSwitch = [UISwitch new];
+    self.resumeSwitch.on = BLDResumeEnabled();
+    self.resumeSwitch.accessibilityIdentifier = @"bld.autoResume";
+    [self.resumeSwitch addTarget:self action:@selector(autoResumeChanged) forControlEvents:UIControlEventValueChanged];
+    [resumeRow addArrangedSubview:self.resumeSwitch];
+    [stack addArrangedSubview:resumeRow];
 
-    BLDSetBackgroundEnabled(self.backgroundSwitch.on);
     [stack addArrangedSubview:BLDLabel(@"位置情報の許可があり、iOSがバックグラウンド動作を認めている間に継続します。強制終了・iOSによる停止後の常駐は保証できません。",UIFontTextStyleFootnote)];
     NSArray *titles=@[@"経路を保存",@"先頭地点を保存",@"保存・履歴",@"ファイル読込"];
     NSArray *selectors=@[NSStringFromSelector(@selector(saveRoute)),NSStringFromSelector(@selector(savePlace)),NSStringFromSelector(@selector(openLibrary)),NSStringFromSelector(@selector(openImport))];
@@ -347,7 +361,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     [stack addArrangedSubview:self.libraryNotice];
     if(self.library.loadError)self.libraryNotice.text=self.library.loadError.localizedDescription;
     [stack addArrangedSubview:BLDLabel(@"テスト座標（緯度, 経度）", UIFontTextStyleHeadline)];
-    [stack addArrangedSubview:BLDLabel(@"手動入力は最大256地点。全地点に時刻のあるGPXは10000地点まで、記録された移動・滞在時間を保って再生します。開始するまで位置情報は置き換わりません。", UIFontTextStyleFootnote)];
+    [stack addArrangedSubview:BLDLabel(@"経路は最大10000地点。GPX時刻モードでは記録された移動・滞在時間を再現します。", UIFontTextStyleFootnote)];
 
     self.coordinates = [[UITextView alloc] init];
     self.coordinates.text = self.initialCoordinates;
@@ -392,6 +406,13 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     [self.startButton.heightAnchor constraintGreaterThanOrEqualToConstant:48].active = YES;
     [self.actions addArrangedSubview:self.startButton];
 
+    self.pauseButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.pauseButton.configuration = [UIButtonConfiguration borderedButtonConfiguration];
+    self.pauseButton.accessibilityIdentifier = @"bld.pauseFeed";
+    [self.pauseButton setTitle:@"一時停止" forState:UIControlStateNormal];
+    [self.pauseButton addTarget:self action:@selector(pause) forControlEvents:UIControlEventTouchUpInside];
+    [self.actions addArrangedSubview:self.pauseButton];
+
     self.stopButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.stopButton.configuration = [UIButtonConfiguration borderedButtonConfiguration];
     self.stopButton.accessibilityIdentifier = @"bld.stopFeed";
@@ -417,22 +438,19 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     self.diagnosticCopy.hidden = YES;
     [self.diagnosticCopy addTarget:self action:@selector(copyScreenDiagnostics) forControlEvents:UIControlEventTouchUpInside];
     [stack addArrangedSubview:self.diagnosticCopy];
+    [self refreshRouteSummary];
     [self refreshStatus];
 }
 
 - (NSDictionary *)activeTimeline {
-    if(!self.timeline)return nil;
-    NSArray *points=BLDParseCoordinates(self.coordinates.text,10000,NULL);
-    if(!BLDValidateTimeline(points,self.timeline,NULL))return nil;
-    // Saved times are tied to these exact coordinates. Editing invalidates them.
-    if(![self.coordinates.text isEqualToString:self.timeline[@"coordinateText"]])return nil;
-    return self.timeline;
+    // Import and library loading validate all offsets. Editing invalidates the match.
+    return [self.coordinates.text isEqualToString:self.timeline[@"coordinateText"]] ? self.timeline : nil;
 }
 - (void)refreshRouteSummary {
     self.speed.enabled=self.playbackMode.selectedSegmentIndex==0;
-    NSDictionary *timeline=[self activeTimeline];NSArray *points=BLDParseCoordinates(self.coordinates.text,timeline?10000:256,NULL);
-    if(!points){self.routeSummary.text=@"座標を入力するかGPXを読み込んでください。";return;}
-    NSDictionary *details=BLDRouteDetails(points,timeline);double distance=[details[@"distanceM"] doubleValue];
+    NSDictionary *timeline=[self activeTimeline];NSArray *points=BLDParseCoordinates(self.coordinates.text,BLD_ROUTE_MAX_POINTS,NULL);
+    if(!points){self.routeDetails=nil;self.routeSummary.text=@"座標を入力するかGPXを読み込んでください。";return;}
+    NSDictionary *details=BLDRouteDetails(points,timeline);self.routeDetails=details;double distance=[details[@"distanceM"] doubleValue];
     self.routeSummary.text=(timeline && self.playbackMode.selectedSegmentIndex==1)?[NSString stringWithFormat:@"距離 %.3fkm / 所要 %@ / 滞在 %@（%luか所）\nGPX時刻モードでは入力速度を使わず、開始からの記録間隔を再現します。",distance/1000,BLDFormatSeconds([details[@"duration"] doubleValue]),BLDFormatSeconds([details[@"dwell"] doubleValue]),(unsigned long)[details[@"stops"] count]]:[NSString stringWithFormat:@"距離 %.3fkm / 手動速度で移動",distance/1000];
     self.speed.enabled=self.playbackMode.selectedSegmentIndex==0;
 }
@@ -443,7 +461,8 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
 - (void)showStays {
     [self dismissKeyboard];
     NSDictionary *timeline=[self activeTimeline];if(!timeline){[self showError:@"時刻付きGPXを読み込むと滞在一覧を表示します。"];return;}
-    NSArray *points=BLDParseCoordinates(self.coordinates.text,10000,NULL);BLDStopsController *list=[[BLDStopsController alloc] initWithStyle:UITableViewStyleInsetGrouped];list.stops=BLDRouteDetails(points,timeline)[@"stops"];list.sourceStart=timeline[@"sourceStart"];[self.navigationController pushViewController:list animated:YES];
+    if (!self.routeDetails) [self refreshRouteSummary];
+    BLDStopsController *list=[[BLDStopsController alloc] initWithStyle:UITableViewStyleInsetGrouped];list.stops=self.routeDetails[@"stops"];list.sourceStart=timeline[@"sourceStart"];[self.navigationController pushViewController:list animated:YES];
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
 - (NSArray<UIView *> *)inputs { return @[self.coordinates,self.speed,self.accuracy]; }
@@ -493,11 +512,13 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     [self dismissKeyboard];
     BOOL show = self.screenStatus.hidden;
     self.screenStatus.hidden = !show; self.diagnosticCopy.hidden = !show;
+    if (show) { self.lastDiagnosticRefresh = 0; BLDCollectResourceSample(); [self refreshStatus]; }
     [self.diagnosticToggle setTitle:show ? @"診断情報を閉じる" : @"診断情報を表示" forState:UIControlStateNormal];
 }
 - (void)copyScreenDiagnostics {
     NSString *snapshot = BLDScreenDiagnostics();
     NSString *group = BLDConfiguredSideStoreKeychainGroup();
+    snapshot = [NSString stringWithFormat:@"%@\n%@\n%@", snapshot, BLDStatusText(), BLDPerformanceStatus()];
     if (!group) {
         UIPasteboard.generalPasteboard.string = [snapshot stringByAppendingString:@"\nkeychainProbe skipped"];
         return;
@@ -519,7 +540,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     if(!self.coordinates)return;
     if (self.saveFields) self.saveFields(self.coordinates.text ?: @"", self.speed.text ?: @"", self.accuracy.text ?: @"");
     NSError *error=nil;
-    NSMutableDictionary *draft=[@{@"coordinates":self.coordinates.text?:@"",@"speed":self.speed.text?:@"",@"accuracy":self.accuracy.text?:@"",@"background":@(self.backgroundSwitch.on),@"timedEnabled":@(self.playbackMode.selectedSegmentIndex==1)} mutableCopy];if([self activeTimeline])draft[@"timeline"]=[self activeTimeline];
+    NSMutableDictionary *draft=[@{@"coordinates":self.coordinates.text?:@"",@"speed":self.speed.text?:@"",@"accuracy":self.accuracy.text?:@"",@"background":@(self.backgroundSwitch.on),@"timedEnabled":@(self.playbackMode.selectedSegmentIndex==1)} mutableCopy];NSDictionary *timeline=[self activeTimeline];if(timeline)draft[@"timeline"]=timeline;
     if(![self.library saveDraft:draft error:&error])self.libraryNotice.text=[@"入力を保存できません：" stringByAppendingString:error.localizedDescription];
 }
 - (void)draftChanged {
@@ -527,9 +548,10 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     __weak BLDFormController *weakSelf=self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.6*NSEC_PER_SEC)),dispatch_get_main_queue(),^{if(weakSelf && weakSelf.draftGeneration==generation){[weakSelf refreshRouteSummary];[weakSelf rememberFields];}});
 }
-- (void)textViewDidChange:(UITextView *)textView { (void)textView;self.timeline=nil;self.playbackMode.selectedSegmentIndex=0;[self refreshRouteSummary];[self draftChanged]; }
+- (void)textViewDidChange:(UITextView *)textView { (void)textView;self.timeline=nil;self.playbackMode.selectedSegmentIndex=0;[self draftChanged]; }
 - (void)visibilityChangedAction {BOOL visible=self.controlsSwitch.on;[NSUserDefaults.standardUserDefaults setBool:visible forKey:@"bld.controlsVisible"];if(self.visibilityChanged)self.visibilityChanged(visible);}
 - (void)resumeSavedSession {NSError *error=nil;[self dismissKeyboard];if(!BLDResumeSavedSession(&error)){[self showError:error.localizedDescription?:@"再開できる保存済みの再生がありません。"];return;}[self refreshStatus];}
+- (void)autoResumeChanged { BLDSetResumeEnabled(self.resumeSwitch.on); }
 - (void)backgroundChanged { BLDSetBackgroundEnabled(self.backgroundSwitch.on);[self rememberFields];[self refreshStatus]; }
 - (BOOL)readNumbersSpeed:(double *)speed accuracy:(double *)accuracy {
     if(self.playbackMode.selectedSegmentIndex==1)*speed=0;
@@ -550,13 +572,13 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     [self askName:@"経路" completion:^(NSString *name){[self saveRouteNamed:name];}];
 }
 - (void)saveRouteNamed:(NSString *)name {
-    NSError *error=nil;NSArray *points=BLDParseCoordinates(self.coordinates.text,[self activeTimeline]?10000:256,&error);double speed,accuracy;
+    NSError *error=nil;NSArray *points=BLDParseCoordinates(self.coordinates.text,BLD_ROUTE_MAX_POINTS,&error);double speed,accuracy;
     if(!points){[self showError:error.localizedDescription];return;}if(![self readNumbersSpeed:&speed accuracy:&accuracy])return;
     if(![self.library addTo:@"routes" name:name points:points timeline:[self activeTimeline] speed:speed accuracy:accuracy error:&error]){[self showError:error.localizedDescription];return;}
     self.routeName=name;self.libraryNotice.text=@"経路を端末内に保存しました。";[self rememberFields];
 }
 - (void)savePlace {
-    NSError *error=nil;NSArray *points=BLDParseCoordinates(self.coordinates.text,[self activeTimeline]?10000:256,&error);double speed,accuracy;
+    NSError *error=nil;NSArray *points=BLDParseCoordinates(self.coordinates.text,BLD_ROUTE_MAX_POINTS,&error);double speed,accuracy;
     if(!points){[self showError:error.localizedDescription];return;}if(![self readNumbersSpeed:&speed accuracy:&accuracy])return;
     NSArray *place=@[points.firstObject];
     [self askName:@"地点" completion:^(NSString *name){NSError *saveError=nil;if(![self.library addTo:@"places" name:name points:place speed:0 accuracy:accuracy error:&saveError]){[self showError:saveError.localizedDescription];return;}self.libraryNotice.text=@"入力の先頭地点を保存しました。";}];
@@ -576,7 +598,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     picker.delegate=self;picker.allowsMultipleSelection=NO;[self presentViewController:picker animated:YES completion:nil];
 }
 - (void)applyImport:(NSDictionary *)item sourceName:(NSString *)sourceName {
-    NSArray *points=item[@"points"];if(points.count>(item[@"timeline"]?10000:256)){self.libraryNotice.text=@"地点数の上限のため読込を中止しました。入力は保持しています。";[self showError:[NSString stringWithFormat:@"この経路は%lu地点あります。上限256地点のため入力は変更していません。圧縮版または分割したファイルを選んでください。",(unsigned long)points.count]];return;}
+    NSArray *points=item[@"points"];if(points.count>(BLD_ROUTE_MAX_POINTS)){self.libraryNotice.text=@"地点数の上限のため読込を中止しました。入力は保持しています。";[self showError:[NSString stringWithFormat:@"この経路は%lu地点あります。上限10000地点のため入力は変更していません。圧縮版または分割したファイルを選んでください。",(unsigned long)points.count]];return;}
     self.coordinates.text=BLDCoordinateText(points);
     if(item[@"timeline"]){NSMutableDictionary *timeline=[item[@"timeline"] mutableCopy];timeline[@"coordinateText"]=self.coordinates.text;self.timeline=timeline;}else self.timeline=nil;
     self.playbackMode.selectedSegmentIndex=self.timeline?1:0;[self refreshRouteSummary];self.routeName=sourceName.length?sourceName:item[@"name"];self.libraryNotice.text=[NSString stringWithFormat:@"%lu地点を入力欄へ読み込みました。開始前に確認してください。",(unsigned long)points.count];[self rememberFields];
@@ -624,7 +646,7 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     NSError *parseError=nil;
     NSDictionary *timeline=self.playbackMode.selectedSegmentIndex==1?[self activeTimeline]:nil;
     if(self.playbackMode.selectedSegmentIndex==1 && !timeline){[self showError:@"座標が編集されたためGPX時刻を使えません。GPXを再読込してください。"];return;}
-    NSArray<NSArray<NSNumber *> *> *points=BLDParseCoordinates(self.coordinates.text,timeline?10000:256,&parseError);
+    NSArray<NSArray<NSNumber *> *> *points=BLDParseCoordinates(self.coordinates.text,BLD_ROUTE_MAX_POINTS,&parseError);
     if(!points){[self showError:parseError.localizedDescription];return;}
     double speed=0, accuracy;
     if (!timeline && (!BLDParseNumber(self.speed.text, &speed) || speed < 0)) {
@@ -654,20 +676,37 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     [self refreshStatus];
 }
 
+- (void)pause {
+    [self dismissKeyboard];
+    if (BLDIsPaused()) [self resumeSavedSession];
+    else BLDPause();
+    [self refreshStatus];
+}
+
 - (void)refreshStatus {
-    if(self.coordinates && self.routeSummary)[self refreshRouteSummary];
     if (!self.isViewLoaded) return;
-    BOOL active = BLDIsEnabled();
-    NSString *fullStatus = BLDStatusText();
-    NSArray<NSString *> *lines = [fullStatus componentsSeparatedByString:@"\n"];
-    self.status.text = lines.count >= 3 ? [@[lines[0],lines[2]] componentsJoinedByString:@"\n"] : fullStatus;
-    self.screenStatus.text = [NSString stringWithFormat:@"%@\n%@",fullStatus,BLDScreenDiagnostics()];
-    for(NSString *line in lines)if([line hasPrefix:@"GPX時刻再生："] || [line hasPrefix:@"移動距離："])self.status.text=[self.status.text stringByAppendingFormat:@"\n%@",line];
-    self.status.accessibilityValue = self.status.text;
+    BOOL active = BLDIsEnabled(), paused = BLDIsPaused();
+    NSString *status = BLDStatusText();
+    if (![self.status.text isEqual:status]) {
+        self.status.text = status;
+        self.status.accessibilityValue = status;
+    }
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!self.screenStatus.hidden && (!self.lastDiagnosticRefresh || now - self.lastDiagnosticRefresh >= 5)) {
+        self.lastDiagnosticRefresh = now;
+        NSString *diagnostics = [NSString stringWithFormat:@"%@\n%@", BLDPerformanceStatus(), BLDScreenDiagnostics()];
+        if (![self.screenStatus.text isEqual:diagnostics]) self.screenStatus.text = diagnostics;
+    }
     self.status.textColor = active ? UIColor.systemOrangeColor : UIColor.secondaryLabelColor;
     self.startButton.accessibilityValue = active ? @"注入中。押すと経路を最初から開始します" : @"停止中";
-    self.stopButton.enabled = active;
+    self.stopButton.enabled = active || paused;
+    self.pauseButton.enabled = active || paused;
+    NSString *pauseTitle = paused ? @"再開" : @"一時停止";
+    if (![[self.pauseButton titleForState:UIControlStateNormal] isEqual:pauseTitle]) {
+        [self.pauseButton setTitle:pauseTitle forState:UIControlStateNormal];
+    }
 }
+
 @end
 
 @interface BLDOverlayController : NSObject <UIAdaptivePresentationControllerDelegate>
@@ -683,6 +722,8 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
 @property(nonatomic,weak) UINavigationItem *settingsItem;
 @property(nonatomic,weak) UIViewController *stableRoot;
 @property(nonatomic) NSTimeInterval readySince;
+@property(nonatomic) NSTimeInterval lastReadinessCheck;
+@property(nonatomic) NSTimeInterval lastResourcePoll;
 @property(nonatomic) BOOL closing;
 @property(nonatomic, strong) NSArray<NSLayoutConstraint *> *buttonConstraints;
 @property(nonatomic, strong) NSLayoutConstraint *buttonTop;
@@ -713,10 +754,20 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
             [center addObserver:self selector:@selector(appKeyboardChanged:) name:name object:nil];
         }
         id visible=[NSUserDefaults.standardUserDefaults objectForKey:@"bld.controlsVisible"];_controlsVisible=visible?[visible boolValue]:YES;
-        _timer = [NSTimer timerWithTimeInterval:1 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
-        [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+        BOOL background = UIApplication.sharedApplication.applicationState == UIApplicationStateBackground;
+        BLDRecordLifecycle(@"launch", background);
+        if (!background) [self startPolling];
     }
     return self;
+}
+
+- (void)startPolling {
+    if (self.timer) return;
+    __weak BLDOverlayController *weakSelf = self;
+    self.timer = [NSTimer timerWithTimeInterval:1 repeats:YES block:^(__unused NSTimer *timer) { [weakSelf tick]; }];
+    self.timer.tolerance = 0.1;
+    BLDOverlayPolling = YES;
+    [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
 }
 
 - (UIWindow *)readyAppWindow {
@@ -737,9 +788,18 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
 }
 
 - (void)sceneChanged:(NSNotification *)note {
-    [self.form rememberFields];
-    BLDCheckpointSession();
     dispatch_async(dispatch_get_main_queue(), ^{
+        if ([note.name isEqual:UIApplicationDidEnterBackgroundNotification]) {
+            [self.timer invalidate];
+            self.timer = nil;
+            BLDOverlayPolling = NO;
+            [self.form rememberFields];
+            BLDRecordLifecycle(@"didEnterBackground", YES);
+        } else if ([note.name isEqual:UIApplicationWillEnterForegroundNotification]) {
+            BLDRecordLifecycle(@"willEnterForeground", NO);
+            self.lastReadinessCheck = 0;
+            [self startPolling];
+        }
         if ([note.name isEqualToString:UISceneDidDisconnectNotification] && self.window.windowScene == note.object) {
             if (self.navigation) [self closeAnimated:NO];
             [NSLayoutConstraint deactivateConstraints:self.buttonConstraints ?: @[]];
@@ -764,10 +824,14 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     if ([self.window endEditing:YES]) { self.appKeyboardVisible = NO; BLDKeyboardVisible = NO; }
     [self refresh];
 }
-- (void)tick:(NSTimer *)timer {
-    (void)timer;
+- (void)tick {
     [self refresh];
-    [self.form refreshStatus];
+    if (self.form.viewIfLoaded.window && self.navigation.topViewController == self.form) [self.form refreshStatus];
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (now - self.lastResourcePoll >= 30) {
+        self.lastResourcePoll = now;
+        BLDCollectResourceSample();
+    }
 }
 - (void)refresh {
     UIWindow *window = [self readyAppWindow];
@@ -775,15 +839,19 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     if (self.navigation && !self.navigation.presentingViewController && !self.navigation.isBeingPresented && !self.closing) {
         [self.form rememberFields]; self.navigation = nil; self.form = nil;
     }
-    BLDRefreshOnboardingControls(window,self.navigation!=nil);
     if (self.stableRoot != window.rootViewController) {
         self.stableRoot = window.rootViewController;
         self.readySince = 0;
+        self.lastReadinessCheck = 0;
         BLDSetNativeUIReady(NO);
     }
     // The debug presentation can attach views to the same window. Measure
     // readiness only with the native UI exposed, before or after the panel.
-    if (!self.navigation) {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (self.navigation) BLDRefreshOnboardingControls(nil, YES);
+    if (!self.navigation && (!BLDNativeUIReady() || now - self.lastReadinessCheck >= 5)) {
+        self.lastReadinessCheck = now;
+        BLDRefreshOnboardingControls(window, NO);
         NSUInteger budget = 400;
         BOOL onboarding = BLDHasOnboardingView(window.rootViewController.viewIfLoaded, window, &budget);
         BOOL content = BLDHasNativeContent(window);
@@ -860,8 +928,8 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     }
     self.debugButton.hidden = self.navigation != nil || !self.controlsVisible;
     self.appKeyboardButton.hidden = !self.appKeyboardVisible || self.navigation != nil || !self.controlsVisible;
-    [window bringSubviewToFront:self.debugButton];
-    [window bringSubviewToFront:self.appKeyboardButton];
+    UIButton *front = self.appKeyboardButton.hidden ? self.debugButton : self.appKeyboardButton;
+    if (!front.hidden && window.subviews.lastObject != front) [window bringSubviewToFront:front];
     UIView *entryView=window.rootViewController.viewIfLoaded;
     if(self.hiddenAccessibilityView!=entryView){
         if(self.hiddenAccessibilityView && self.hiddenAccessibility){NSMutableArray *old=[self.hiddenAccessibilityView.accessibilityCustomActions mutableCopy];[old removeObjectIdenticalTo:self.hiddenAccessibility];self.hiddenAccessibilityView.accessibilityCustomActions=old;}
@@ -871,13 +939,16 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     }
     [self updateSettingsEntry];
     BOOL active = BLDIsEnabled();
-    UIButtonConfiguration *configuration = [UIButtonConfiguration filledButtonConfiguration];
-    configuration.title = active ? (BLDNativeUIReady()?@"位置注入 ON":@"位置注入 待機") : @"位置テスト";
-    configuration.baseBackgroundColor = active ? UIColor.systemOrangeColor : UIColor.systemIndigoColor;
-    configuration.baseForegroundColor = UIColor.whiteColor;
-    configuration.contentInsets = NSDirectionalEdgeInsetsMake(10, 14, 10, 14);
-    self.debugButton.configuration = configuration;
-    self.debugButton.accessibilityValue = active ? @"合成入力ON" : @"合成入力OFF";
+    NSString *title = active ? (BLDNativeUIReady() ? @"位置注入 ON" : @"位置注入 待機") : @"位置テスト";
+    if (![self.debugButton.configuration.title isEqual:title]) {
+        UIButtonConfiguration *configuration = [UIButtonConfiguration filledButtonConfiguration];
+        configuration.title = title;
+        configuration.baseBackgroundColor = active ? UIColor.systemOrangeColor : UIColor.systemIndigoColor;
+        configuration.baseForegroundColor = UIColor.whiteColor;
+        configuration.contentInsets = NSDirectionalEdgeInsetsMake(10, 14, 10, 14);
+        self.debugButton.configuration = configuration;
+        self.debugButton.accessibilityValue = active ? @"合成入力ON" : @"合成入力OFF";
+    }
 }
 
 - (void)openFromHiddenEntry:(UILongPressGestureRecognizer *)gesture {if(gesture.state==UIGestureRecognizerStateBegan && !self.navigation)[self open];}

@@ -1,6 +1,7 @@
 #include "BLDRoute.h"
 
 #include <math.h>
+#include <stdlib.h>
 
 static const double BLDRadius = 6371008.8;
 static const double BLDPi = 3.14159265358979323846264338327950288;
@@ -102,76 +103,74 @@ static BLDSample interpolate(BLDPoint start, BLDPoint end, double fraction,
     return result;
 }
 
+int BLDPrepareRoute(const BLDPoint *points, const double *offsets, size_t count,
+                    double *distances) {
+    if (!points || !distances || !count || count > BLD_ROUTE_MAX_POINTS ||
+        (offsets && offsets[0] != 0.0)) return 0;
+
+    distances[0] = 0.0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!BLDPointIsValid(points[i]) ||
+            (offsets && (!isfinite(offsets[i]) || (i && offsets[i] <= offsets[i - 1])))) return 0;
+        if (i) {
+            double distance = BLDDistance(points[i - 1], points[i]);
+            distances[i] = distances[i - 1] + (distance > BLDDuplicateMetres ? distance : 0.0);
+        }
+    }
+    return 1;
+}
+
+int BLDIndexedRouteSample(const BLDPoint *points, const double *offsets,
+                          const double *distances, size_t count, double speed,
+                          double elapsed, BLDSample *sample, size_t *index) {
+    if (!points || !distances || !count || !sample || !isfinite(speed) || speed < 0 ||
+        !isfinite(elapsed) || elapsed < 0) return 0;
+
+    const double *axis = offsets ? offsets : distances;
+    double progress = offsets ? elapsed : speed * elapsed;
+    if (count == 1 || progress >= axis[count - 1]) {
+        *sample = (BLDSample){points[count - 1], 0, -1, 1};
+        if (index) *index = count - 1;
+        return 1;
+    }
+    if (!offsets && speed == 0) {
+        *sample = (BLDSample){points[0], 0, -1, 0};
+        if (index) *index = 0;
+        return 1;
+    }
+
+    size_t low = 0, high = count - 1;
+    while (high - low > 1) {
+        size_t mid = low + (high - low) / 2;
+        if (axis[mid] <= progress) low = mid;
+        else high = mid;
+    }
+    double distance = distances[high] - distances[low];
+    double span = axis[high] - axis[low];
+    if (distance <= 0) *sample = (BLDSample){points[low], 0, -1, 0};
+    else *sample = interpolate(points[low], points[high], (progress - axis[low]) / span,
+                               offsets ? distance / span : speed);
+    if (index) *index = low;
+    return 1;
+}
+
+static int sampleUnprepared(const BLDPoint *points, const double *offsets, size_t count,
+                            double speed, double elapsed, BLDSample *sample) {
+    if (!count || count > BLD_ROUTE_MAX_POINTS) return 0;
+    double *distances = malloc(count * sizeof(*distances));
+    if (!distances) return 0;
+    int ok = BLDPrepareRoute(points, offsets, count, distances) &&
+        BLDIndexedRouteSample(points, offsets, distances, count, speed, elapsed, sample, NULL);
+    free(distances);
+    return ok;
+}
+
 int BLDRouteSample(const BLDPoint *points, size_t count, double speed,
                    double elapsed, BLDSample *sample) {
-    if (!points || !sample || count == 0 || count > BLD_ROUTE_MAX_POINTS ||
-        !isfinite(speed) || speed < 0.0 || !isfinite(elapsed) || elapsed < 0.0) {
-        return 0;
-    }
-    for (size_t i = 0; i < count; ++i) {
-        if (!BLDPointIsValid(points[i])) return 0;
-    }
-
-    double distances[BLD_ROUTE_MAX_POINTS - 1];
-    double total = 0.0;
-    for (size_t i = 1; i < count; ++i) {
-        double distance = BLDDistance(points[i - 1], points[i]);
-        if (distance <= BLDDuplicateMetres) distance = 0.0;
-        distances[i - 1] = distance;
-        total += distance;
-    }
-    if (total == 0.0) {
-        BLDSample result = {points[count - 1], 0.0, -1.0, 1};
-        *sample = result;
-        return 1;
-    }
-    if (speed == 0.0) {
-        BLDSample result = {points[0], 0.0, -1.0, 0};
-        *sample = result;
-        return 1;
-    }
-
-    /* Finite positive inputs may overflow this product; that means arrival. */
-    double remaining = speed * elapsed;
-    if (remaining >= total) {
-        BLDSample result = {points[count - 1], 0.0, -1.0, 1};
-        *sample = result;
-        return 1;
-    }
-    for (size_t i = 0; i + 1 < count; ++i) {
-        double distance = distances[i];
-        if (distance == 0.0) continue;
-        if (remaining < distance) {
-            *sample = interpolate(points[i], points[i + 1], remaining / distance,
-                                  speed);
-            return 1;
-        }
-        remaining -= distance;
-    }
-
-    /* Rounding at the last boundary is arrival as well. */
-    BLDSample result = {points[count - 1], 0.0, -1.0, 1};
-    *sample = result;
-    return 1;
+    return sampleUnprepared(points, NULL, count, speed, elapsed, sample);
 }
 
 int BLDTimedRouteSample(const BLDPoint *points, const double *offsets, size_t count,
                         double elapsed, BLDSample *sample) {
-    if (!points || !offsets || !sample || count==0 || count>BLD_TIMED_MAX_POINTS ||
-        !isfinite(elapsed) || elapsed<0 || offsets[0]!=0) return 0;
-    for(size_t i=0;i<count;i++) {
-        if(!BLDPointIsValid(points[i]) || !isfinite(offsets[i]) || offsets[i]<0 ||
-           (i && offsets[i]<=offsets[i-1])) return 0;
-    }
-    if(count==1 || elapsed>=offsets[count-1]) {
-        BLDSample result={points[count-1],0,-1,1};*sample=result;return 1;
-    }
-    size_t lo=0,hi=count-1;
-    while(hi-lo>1) {size_t mid=lo+(hi-lo)/2;if(offsets[mid]<=elapsed)lo=mid;else hi=mid;}
-    double distance=BLDDistance(points[lo],points[hi]);
-    if(distance<=BLDDuplicateMetres) {
-        BLDSample result={points[lo],0,-1,0};*sample=result;return 1;
-    }
-    *sample=interpolate(points[lo],points[hi],(elapsed-offsets[lo])/(offsets[hi]-offsets[lo]),
-                        distance/(offsets[hi]-offsets[lo]));return 1;
+    return offsets && sampleUnprepared(points, offsets, count, 0, elapsed, sample);
 }

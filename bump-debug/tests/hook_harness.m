@@ -1,4 +1,5 @@
 #import "../BLDState.h"
+#import "../BLDRoute.h"
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreLocation/CoreLocation.h>
@@ -274,7 +275,7 @@ int main(void) {
         IMP sourceAccessory = class_getMethodImplementation(CLLocationSourceInformation.class,@selector(isProducedByAccessory));
         IMP nativeStartBefore=class_getMethodImplementation(CLLocationManager.class,@selector(startUpdatingLocation));
         REQUIRE(BLDInitializeNativeStartup(),"native-safe initialization succeeds");
-        REQUIRE(BLDInstalledHookCount()==0 && !BLDIsEnabled() && !BLDResumeEnabled(),"safe startup installs no injection and disables automatic restoration");
+        REQUIRE(BLDInstalledHookCount()==0 && !BLDIsEnabled()  ,"safe startup installs no injection before native readiness");
         REQUIRE(class_getMethodImplementation(CLLocationManager.class,@selector(startUpdatingLocation))==nativeStartBefore,"safe startup leaves Core Location methods untouched");
         BLDSetNativeUIReady(YES);
         checkStartup();
@@ -324,7 +325,7 @@ int main(void) {
         rejectRoute(@[@[@0.0, @0.0]], 1.0, 0.0);
         rejectRoute(@[@[@0.0, @0.0]], 1.0, NAN);
         NSMutableArray *tooMany = [NSMutableArray array];
-        for (NSUInteger i = 0; i < 257; i++) [tooMany addObject:@[@0.0, @0.0]];
+        for (NSUInteger i = 0; i <= BLD_ROUTE_MAX_POINTS; i++) [tooMany addObject:@[@0.0, @0.0]];
         rejectRoute(tooMany, 1.0, 5.0);
 
         Class managerClass = makeManagerClass();
@@ -358,7 +359,10 @@ int main(void) {
         REQUIRE([((CLLocation *)batch[0]).timestamp compare:original.timestamp]!=NSOrderedAscending,"stale native timestamp cannot rewind path");
         id batchForwarded=[secondClass new];deliver(batchForwarded,firstManager,batch);
         NSArray *forwardedBatch=objc_getAssociatedObject(batchForwarded,receivedKey);
-        REQUIRE(forwardedBatch.count==1 && fabs(((CLLocation *)forwardedBatch[0]).coordinate.latitude-35)<1e-9,"forwarded fixes remain on active route");
+        REQUIRE(forwardedBatch == batch, "forwarding reuses the exact location array");
+        deliver(batchForwarded, firstManager, batch);
+        REQUIRE(countFor(batchForwarded, callbackCountKey) == 1, "the same tagged fix cannot recurse through one delegate");
+        REQUIRE(countFor(firstDelegate, callbackCountKey) == 2, "native bursts produce no additional delivery inside the interval");
 
 
 
@@ -384,6 +388,9 @@ int main(void) {
         // delegate on a work queue. That downstream invocation must neither
         // replace our generated fix again nor move the manager's delivery loop.
         id forwardedDelegate = [secondClass new];
+        REQUIRE(BLDStart(@[@[@35,@139]],0,4,&error), "fresh generation for background forwarding");
+        deliver(firstDelegate, firstManager, originals);
+        NSArray *backgroundFix = objc_getAssociatedObject(firstDelegate, receivedKey);
         invokeVoid(firstManager, @selector(startUpdatingLocation));
         count = countFor(firstDelegate, callbackCountKey);
         dispatch_semaphore_t forwarded = dispatch_semaphore_create(0);
@@ -391,7 +398,7 @@ int main(void) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             @autoreleasepool {
                 forwardedOnBackground = !NSThread.isMainThread;
-                deliver(forwardedDelegate, firstManager, replacement);
+                deliver(forwardedDelegate, firstManager, backgroundFix);
             }
             dispatch_semaphore_signal(forwarded);
         });
@@ -404,7 +411,7 @@ int main(void) {
                 "forwarded injected position stays on current route");
         REQUIRE(![objc_getAssociatedObject(forwardedDelegate, callbackMainThreadKey) boolValue],
                 "downstream fixture observed the background callback");
-        pump(1.3);
+        pump(5.4);
         REQUIRE(countFor(firstDelegate, callbackCountKey) > count,
                 "background forwarding preserves periodic delivery to actual delegate");
         REQUIRE([objc_getAssociatedObject(firstDelegate, callbackMainThreadKey) boolValue],
@@ -427,7 +434,7 @@ int main(void) {
         checkSample([objc_getAssociatedObject(secondDelegate, receivedKey) firstObject],
                     35.0, 139.0, 4.0, started);
         count = countFor(secondDelegate, callbackCountKey);
-        pump(1.3);
+        pump(5.9);
         REQUIRE(countFor(secondDelegate, callbackCountKey) > count,
                 "started observed manager receives periodic synthetic updates");
         invokeVoid(secondManager, @selector(stopUpdatingLocation));
@@ -441,7 +448,7 @@ int main(void) {
         REQUIRE(countFor(firstManager, significantStartCountKey) == 1,
                 "significant-change start forwarded to harmless fixture");
         count = countFor(firstDelegate, callbackCountKey);
-        pump(1.3);
+        pump(5.4);
         REQUIRE(countFor(firstDelegate, callbackCountKey) > count,
                 "observed significant-change manager receives synthetic update");
         invokeVoid(firstManager, @selector(stopMonitoringSignificantLocationChanges));
@@ -497,8 +504,11 @@ int main(void) {
         REQUIRE([BLDStatusText() containsString:@"GPX時刻再生："],"timed progress is exposed");
         REQUIRE(!BLDStartTimed(@[@[@50,@10],@[@50,@11]],@[@0,@0],7,&error),"simultaneous moving positions rejected without replacing replay");
         REQUIRE(BLDIsEnabled(),"invalid timed update preserves active replay");
-        BLDStop();NSString *frozen=BLDStatusText();pump(1.1);
-        REQUIRE([BLDStatusText() isEqual:frozen],"stopped timed progress remains frozen");
+        BLDPause(); NSString *frozen = BLDStatusText(); pump(1.1);
+        REQUIRE(BLDIsPaused() && [BLDStatusText() isEqual:frozen], "paused timed progress remains frozen");
+        REQUIRE([BLDPerformanceStatus() containsString:@"配信タイマー稼働数：0"], "paused feed timer is parked");
+        REQUIRE(BLDResumeSavedSession(&error) && BLDIsEnabled(), "manual resume starts paused replay");
+        BLDStop();
         REQUIRE(BLDStart(@[@[@36,@140]],0,4,&error),"manual start can replace timed replay");
         REQUIRE(![BLDStatusText() containsString:@"GPX時刻再生："],"manual restart clears timed metadata");BLDStop();
         REQUIRE(BLDStart(@[@[@37,@141]],0,6,&error),"persisted active route starts");
@@ -506,7 +516,10 @@ int main(void) {
         checkSample(currentLocation(firstManager),37,141,6,original.timestamp);
         NSArray *oldGeneration=replacement;
         REQUIRE(BLDStart(@[@[@38,@142]],0,6,&error),"new route generation starts");
+        NSUInteger beforeStale = countFor(firstDelegate, callbackCountKey);
         deliver(firstDelegate,firstManager,oldGeneration);
+        REQUIRE(countFor(firstDelegate, callbackCountKey) == beforeStale, "queued old fix is dropped");
+        deliver(firstDelegate,firstManager,originals);
         REQUIRE(fabs(((CLLocation *)[objc_getAssociatedObject(firstDelegate,receivedKey) firstObject]).coordinate.latitude-38)<1e-9,"queued tagged fix from old route cannot reset new route");
         objc_setAssociatedObject(firstManager,storedLocationKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         REQUIRE(currentLocation(firstManager)!=nil,"active route supplies location even when native getter is nil");
@@ -516,14 +529,14 @@ int main(void) {
         invokeVoid(firstManager,@selector(startUpdatingLocation));deliver(firstDelegate,firstManager,originals);
         NSUInteger stopsBefore=countFor(firstManager,stopCountKey);invokeVoid(firstManager,@selector(stopUpdatingLocation));
         REQUIRE(countFor(firstManager,stopCountKey)==stopsBefore,"native lifecycle stop is deferred while background injection owns updates");
-        NSUInteger beforeHeld=countFor(firstDelegate,callbackCountKey);pump(1.3);
+        NSUInteger beforeHeld=countFor(firstDelegate,callbackCountKey);pump(5.4);
         REQUIRE(countFor(firstDelegate,callbackCountKey)>beforeHeld,"held native subscription continues synthetic delivery");
         BLDStop();REQUIRE(countFor(firstManager,stopCountKey)==stopsBefore+1,"explicit injection Stop releases deferred native stop exactly once");
         BLDSetBackgroundEnabled(NO);REQUIRE(BLDStart(@[@[@36,@140]],0,4,&error),"GCD delivery route starts");
         id gcdManager=[managerClass new],gcdDelegate=[firstClass new];assignDelegate(gcdManager,gcdDelegate);invokeVoid(gcdManager,@selector(startUpdatingLocation));
         dispatch_queue_t appQueue=dispatch_queue_create("LocationManagerProvider.workQueue",DISPATCH_QUEUE_SERIAL);
         dispatch_sync(appQueue,^{deliver(gcdDelegate,gcdManager,originals);});NSUInteger beforeGCD=countFor(gcdDelegate,callbackCountKey);
-        pump(1.4);dispatch_sync(appQueue,^{});
+        pump(5.4);dispatch_sync(appQueue,^{});
         REQUIRE(countFor(gcdDelegate,callbackCountKey)>beforeGCD,"observed GCD queue receives periodic delivery without a running CFRunLoop");
         REQUIRE(![objc_getAssociatedObject(gcdDelegate,callbackMainThreadKey) boolValue],"GCD callbacks stay on observed app context");
         BLDStop();
@@ -536,7 +549,7 @@ int main(void) {
         BLDSetNativeUIReady(YES);checkSample(currentLocation(firstManager),50,10,4,original.timestamp);
         BLDPrepareDeferredRestore();REQUIRE(!BLDIsEnabled() && !BLDNativeUIReady(),"fresh launch defers saved injection before UI readiness");
         BLDSetNativeUIReady(NO);REQUIRE(!BLDIsEnabled(),"age screen cannot trigger deferred replay");
-        BLDSetNativeUIReady(YES);REQUIRE(BLDIsEnabled(),"ready native UI restores active saved route");checkSample(currentLocation(firstManager),50,10,4,original.timestamp);
+        BLDSetNativeUIReady(YES);pump(0.3);REQUIRE(BLDIsEnabled(),"ready native UI restores active saved route");checkSample(currentLocation(firstManager),50,10,4,original.timestamp);
         BLDStop();BLDPrepareDeferredRestore();BLDSetNativeUIReady(YES);REQUIRE(!BLDIsEnabled(),"stopped saved route stays stopped after deferred launch");
         REQUIRE(BLDStart(@[@[@51,@11]],0,4,&error),"deferred Stop fixture starts");BLDPrepareDeferredRestore();BLDStop();BLDSetNativeUIReady(YES);REQUIRE(!BLDIsEnabled(),"Stop before restore cancels durable pending replay");
         REQUIRE(BLDStart(@[@[@52,@12]],0,4,&error),"manual restore fixture starts");BLDSetResumeEnabled(NO);
@@ -545,7 +558,7 @@ int main(void) {
         BLDSetBackgroundEnabled(NO);REQUIRE(BLDStart(@[@[@53,@13]],0,4,&error),"preexisting manager fixture starts");
         id legacyManager=[managerClass new],legacyDelegate=[firstClass new];
         setDelegate(legacyManager,@selector(setDelegate:),legacyDelegate);
-        deliver(legacyDelegate,legacyManager,originals);NSUInteger legacyCount=countFor(legacyDelegate,callbackCountKey);pump(1.3);
+        deliver(legacyDelegate,legacyManager,originals);NSUInteger legacyCount=countFor(legacyDelegate,callbackCountKey);pump(5.4);
         REQUIRE(countFor(legacyDelegate,callbackCountKey)>legacyCount,"manager already receiving before lazy hooks gains synthetic cadence");
         REQUIRE(countFor(legacyManager,startCountKey)==0,"lazy attach does not invent a native GPS subscription");
         invokeVoid(legacyManager,@selector(stopUpdatingLocation));legacyCount=countFor(legacyDelegate,callbackCountKey);pump(1.3);

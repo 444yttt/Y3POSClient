@@ -180,7 +180,36 @@ static void timed_replay(void) {
     assert(!BLDTimedRouteSample(many,times,BLD_TIMED_MAX_POINTS+1,0,&s));
 }
 
+static void long_indexed_replay(void) {
+    static BLDPoint points[BLD_ROUTE_MAX_POINTS];
+    static double times[BLD_ROUTE_MAX_POINTS], distances[BLD_ROUTE_MAX_POINTS];
+    size_t last = BLD_ROUTE_MAX_POINTS - 1;
+    for (size_t i = 0; i <= last; i++) {
+        points[i] = (BLDPoint){0, 120.0 * i / last};
+        times[i] = 10.0 * i;
+    }
+    assert(BLDPrepareRoute(points, times, last + 1, distances));
+    assert(distances[last] > 10000000);
+    BLDSample sample;
+    size_t index;
+    for (size_t i = 0; i <= last; i++) {
+        double elapsed = times[i] + 5;
+        assert(BLDIndexedRouteSample(points, times, distances, last + 1, 0, elapsed, &sample, &index));
+        close_to(sample.point.longitude, 120.0 * fmin(last, i + 0.5) / last, 1e-9);
+        assert(index == i);
+    }
+    assert(sample.finished);
+    double manualSpeed = 95.0;
+    double halfTime = distances[last] / (2 * manualSpeed);
+    assert(BLDIndexedRouteSample(points, NULL, distances, last + 1, manualSpeed, halfTime, &sample, &index));
+    close_to(sample.point.longitude, 60.0, 1e-9);
+    assert(sample.speed == manualSpeed);
+    assert(BLDIndexedRouteSample(points, NULL, distances, last + 1, manualSpeed, 2 * halfTime, &sample, NULL));
+    close_to(sample.point.longitude, 120.0, 1e-9);
+}
+
 int main(void) {
+    long_indexed_replay();
     timed_replay();
     equator_and_arrival();
     dateline_and_poles();

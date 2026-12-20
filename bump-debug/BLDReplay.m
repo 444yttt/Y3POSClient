@@ -90,14 +90,20 @@ NSArray<NSDictionary *> *BLDImportGPX(NSData *data,NSError **error){
     for(NSDictionary *raw in reader.routes){
         NSMutableArray *points=[NSMutableArray array],*times=[NSMutableArray array];NSUInteger timed=0;double first=0;NSString *source=@"";
         for(NSDictionary *p in raw[@"raw"]){
-            [points addObject:p[@"point"]];id time=p[@"time"];if(time){if(!timed){first=[time doubleValue];source=p[@"sourceTime"];}timed++;[times addObject:@([time doubleValue]-first)];}
+            id time = p[@"time"];
+            if (time) {
+                if (!timed) { first = [time doubleValue]; source = p[@"sourceTime"]; }
+                timed++;
+                NSNumber *offset = @([time doubleValue] - first);
+                // Identical duplicates add no information. Avoid shifting the remaining points.
+                if ([offset isEqual:times.lastObject] && [p[@"point"] isEqual:points.lastObject]) continue;
+                [times addObject:offset];
+            }
+            [points addObject:p[@"point"]];
         }
-        if(timed && timed!=points.count){bad(error,@"経路の一部に時刻がありません。時刻を落とさず読込を中止しました。");return nil;}
+        if(timed && timed!=[raw[@"raw"] count]){bad(error,@"経路の一部に時刻がありません。時刻を落とさず読込を中止しました。");return nil;}
         NSMutableDictionary *item=[@{@"name":[raw[@"name"] substringToIndex:MIN([raw[@"name"] length],80)],@"points":points} mutableCopy];
         if(timed){
-            // Identical duplicates at the same instant add no information. Other
-            // equal/descending instants are rejected, never silently re-timed.
-            for(NSUInteger i=1;i<times.count;){if([times[i] isEqual:times[i-1]] && [points[i] isEqual:points[i-1]]){[times removeObjectAtIndex:i];[points removeObjectAtIndex:i];}else i++;}
             NSMutableArray *names=[NSMutableArray array];for(NSDictionary *w in reader.waypoints){NSMutableDictionary *n=[@{@"name":w[@"name"],@"point":w[@"point"]} mutableCopy];if(w[@"time"])n[@"offset"]=@([w[@"time"] doubleValue]-first);[names addObject:n];}
             NSDictionary *timeline=@{@"offsets":times,@"sourceStart":source,@"waypoints":names};if(!BLDValidateTimeline(points,timeline,error))return nil;item[@"timeline"]=timeline;
         }

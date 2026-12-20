@@ -61,6 +61,11 @@ BOOL BLDStart(NSArray<NSArray<NSNumber *> *> *points, double speed, double accur
 BOOL BLDStartTimed(NSArray *points,NSArray *offsets,double accuracy,NSError **error){lastOffsets=offsets;return BLDStart(points,0,accuracy,error);}
 void BLDStop(void) { enabled = NO; stops++; }
 BOOL BLDIsEnabled(void) { return enabled; }
+BOOL BLDIsPaused(void) { return NO; }
+void BLDPause(void) { enabled = NO; }
+NSString *BLDPerformanceStatus(void) { return @"fixture diagnostics"; }
+void BLDCollectResourceSample(void) {}
+void BLDRecordLifecycle(NSString *event, BOOL background) { (void)event; (void)background; }
 NSString *BLDStatusText(void) { return enabled ? @"UI fixture: input ON" : @"UI fixture: input OFF"; }
 
 static void result(NSString *status, NSString *detail) {
@@ -253,7 +258,7 @@ static void openDebugChecks(void) {
         [toggle sendActionsForControlEvents:UIControlEventTouchUpInside];
         check(!copy.hidden,@"diagnostics can be expanded");
         [copy sendActionsForControlEvents:UIControlEventTouchUpInside];
-        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v11-startup-diagnostics"],@"diagnostic copy identifies startup revision");
+        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v12-gpx-replay"],@"diagnostic copy identifies startup revision");
         check([UIPasteboard.generalPasteboard.string containsString:@"hostBundle="],@"diagnostic copy includes the actual signed bundle identity");
         NSString *diagnostics=UIPasteboard.generalPasteboard.string;
         check([diagnostics containsString:@"appGroup native="] && [diagnostics containsString:@"keychainProbe skipped"],@"diagnostics report container counts and skip keychain probing for unrelated bundle IDs");
@@ -273,7 +278,7 @@ static void openDebugChecks(void) {
         UILongPressGestureRecognizer *entry=nil;for(UIGestureRecognizer *g in hostWindow.gestureRecognizers)if([g isKindOfClass:UILongPressGestureRecognizer.class] && ((UILongPressGestureRecognizer *)g).numberOfTouchesRequired==2)entry=(id)g;
         check(entry && !entry.cancelsTouchesInView,@"two-finger hidden settings entry is attached without cancelling app touches");
         visible.on=YES;[visible sendActionsForControlEvents:UIControlEventValueChanged];
-        check(!find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqual:@"bld.resumeEnabled"]; }),@"recovery UI cannot silently arm startup replay");
+        check(find(form.view,^BOOL(UIView *v){return [v.accessibilityIdentifier isEqual:@"bld.autoResume"]; }) != nil,@"automatic recovery has a visible preference");
         libraryChecks(form, ^{
         [coordinates becomeFirstResponder];
         after(0.8, ^{
