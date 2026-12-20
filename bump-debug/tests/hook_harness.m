@@ -507,6 +507,7 @@ int main(void) {
         BLDPause(); NSString *frozen = BLDStatusText(); pump(1.1);
         REQUIRE(BLDIsPaused() && [BLDStatusText() isEqual:frozen], "paused timed progress remains frozen");
         REQUIRE([BLDPerformanceStatus() containsString:@"配信タイマー稼働数：0"], "paused feed timer is parked");
+        checkSample(currentLocation(firstManager), 50, 10, 7, original.timestamp);
         REQUIRE(BLDResumeSavedSession(&error) && BLDIsEnabled(), "manual resume starts paused replay");
         BLDStop();
         REQUIRE(BLDStart(@[@[@36,@140]],0,4,&error),"manual start can replace timed replay");
@@ -556,6 +557,11 @@ int main(void) {
         REQUIRE(BLDResumeSavedSession(&error),"explicit saved replay works while auto-resume is disabled");
         REQUIRE(!BLDResumeEnabled(),"manual resume does not arm startup restoration");BLDStop();
         BLDSetBackgroundEnabled(NO);REQUIRE(BLDStart(@[@[@53,@13]],0,4,&error),"preexisting manager fixture starts");
+        BLDRecordLifecycle(@"didEnterBackground", YES);
+        REQUIRE([BLDPerformanceStatus() containsString:@"配信タイマー稼働数：0"], "background opt-out parks the feed timer");
+        REQUIRE(currentLocation(firstManager) == original, "background opt-out returns native getter");
+        BLDRecordLifecycle(@"willEnterForeground", NO);
+        REQUIRE([BLDPerformanceStatus() containsString:@"配信タイマー稼働数：1"], "foreground continues the same active session");
         id legacyManager=[managerClass new],legacyDelegate=[firstClass new];
         setDelegate(legacyManager,@selector(setDelegate:),legacyDelegate);
         deliver(legacyDelegate,legacyManager,originals);NSUInteger legacyCount=countFor(legacyDelegate,callbackCountKey);pump(6.4);

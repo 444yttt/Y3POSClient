@@ -185,7 +185,8 @@ void BLDSetResumeEnabled(BOOL value) {
 }
 
 static BOOL BLDCanDeliver(BLDController *controller) {
-    return controller->enabled && controller.nativeUIReady && (!controller.inBackground || controller.backgroundEnabled);
+    return (controller->enabled || controller.paused) && controller.nativeUIReady &&
+        (!controller.inBackground || controller.backgroundEnabled);
 }
 
 static double BLDElapsed(BLDController *controller, double now) {
@@ -349,6 +350,7 @@ static CLLocation *BLDPrepareDelivery(BLDManagerState *state, NSInteger index, N
             BLDSample sample;
             size_t point = 0;
             if (!BLDSampleAt(controller, BLDElapsed(controller, now), &sample, &point)) return nil;
+            if (controller.paused) { sample.speed = 0; sample.course = -1; }
             CLLocation *previous = state.latestInjected;
             if (!oneShot && interval < BLDStationaryInterval && sample.speed == 0 && previous.speed == 0 &&
                 sample.point.latitude == previous.coordinate.latitude && sample.point.longitude == previous.coordinate.longitude) {
@@ -362,7 +364,7 @@ static CLLocation *BLDPrepareDelivery(BLDManagerState *state, NSInteger index, N
             state.stationaryUntil = 0;
             if (sample.speed == 0) {
                 const double *offsets = controller.routeOffsets.bytes;
-                state.stationaryUntil = offsets && point + 1 < controller->count
+                state.stationaryUntil = !controller.paused && offsets && point + 1 < controller->count
                     ? controller->startedAt + offsets[point + 1] : INFINITY;
             }
             state.deliveredMask = mask;
@@ -474,7 +476,7 @@ static void BLDSampleResources(void);
 static void BLDUpdateFeedTimer(void) {
     BLDController *controller = BLDShared();
     @synchronized(controller) {
-        BOOL active = BLDCanDeliver(controller);
+        BOOL active = controller->enabled && BLDCanDeliver(controller);
         if (active == controller.timerArmed) return;
         if (!controller.feedTimer) {
             dispatch_queue_t queue = dispatch_queue_create("com.ayato.bumpdebug.feed", DISPATCH_QUEUE_SERIAL);
@@ -486,7 +488,7 @@ static void BLDUpdateFeedTimer(void) {
                     NSArray *managers;
                     BOOL checkpoint = NO;
                     @synchronized(current) {
-                        if (!BLDCanDeliver(current)) return;
+                        if (!current->enabled || !BLDCanDeliver(current)) return;
                         managers = current.managers.allObjects;
                         double now = BLDContinuousTime();
                         if (now >= current.checkpointAt) {
@@ -534,7 +536,7 @@ static BOOL BLDConfigure(NSArray *route, NSArray *offsets, double speed, double 
         }
         if (!reason && !BLDPrepareRoute(points, times, route.count, distanceData.mutableBytes)) reason = @"座標・時刻の範囲が不正です。";
     }
-    if (!reason && !paused && !BLDInstallHooks()) reason = @"このバージョンの位置更新処理を確認できません。";
+    if (!reason && !BLDInstallHooks()) reason = @"このバージョンの位置更新処理を確認できません。";
     if (reason) {
         if (error) *error = [NSError errorWithDomain:@"BumpLocationDebug" code:1 userInfo:@{NSLocalizedDescriptionKey:reason}];
         return NO;
@@ -769,9 +771,17 @@ NSString *BLDPerformanceStatus(void) {
     @synchronized(controller) {
         NSString *interval = controller->intervalCount ? [NSString stringWithFormat:@"%.2fs / 平均 %.2fs", controller->intervalLast,
             controller->intervalTotal / controller->intervalCount] : @"未計測";
-        return [NSString stringWithFormat:@"注入抑制：%lu\n注入間隔（同一マネージャー）：%@\n配信タイマー稼働数：%d\n%@\n%@",
-            (unsigned long)controller->suppressed, interval, controller.timerArmed, [controller.resourceSamples componentsJoinedByString:@"\n"],
-            [controller.lifecycle componentsJoinedByString:@"\n"]];
+        BLDSample sample;
+        size_t index = 0;
+        double elapsed = BLDElapsed(controller, BLDContinuousTime());
+        NSString *position = @"位置：未設定";
+        if (BLDSampleAt(controller, elapsed, &sample, &index)) {
+            position = [NSString stringWithFormat:@"位置：%zu / %zu (%.8f, %.8f)・経過 %.3f秒",
+                index + 1, controller->count, sample.point.latitude, sample.point.longitude, elapsed];
+        }
+        return [NSString stringWithFormat:@"注入抑制：%lu\n注入間隔（同一マネージャー）：%@\n配信タイマー稼働数：%d\n%@\n%@\n%@",
+            (unsigned long)controller->suppressed, interval, controller.timerArmed, position,
+            [controller.resourceSamples componentsJoinedByString:@"\n"], [controller.lifecycle componentsJoinedByString:@"\n"]];
     }
 }
 
@@ -937,6 +947,7 @@ static CLLocation *BLDCurrentLocation(id manager, SEL selector) {
                     if (state.getterGeneration == controller->generation && state.getterLocation && now - state.getterAt < 0.05) return state.getterLocation;
                     BLDSample sample;
                     if (BLDSampleAt(controller, BLDElapsed(controller, now), &sample, NULL)) {
+                        if (controller.paused) { sample.speed = 0; sample.course = -1; }
                         state.getterLocation = BLDMakeLocation(sample, controller->accuracy, controller->generation);
                         state.getterAt = now;
                         state.getterGeneration = controller->generation;

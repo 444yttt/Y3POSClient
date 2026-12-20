@@ -108,7 +108,7 @@ static void reject_invalid(void) {
                          assert(memcmp(&result, &sentinel, sizeof(result)) == 0); } while (0)
     REJECT(BLDRouteSample(NULL, 1, 1.0, 1.0, &result));
     REJECT(BLDRouteSample(points, 0, 1.0, 1.0, &result));
-    REJECT(BLDRouteSample(points, 257, 1.0, 1.0, &result));
+    REJECT(BLDRouteSample(points, BLD_ROUTE_MAX_POINTS + 1, 1.0, 1.0, &result));
     REJECT(BLDRouteSample(points, 2, -1.0, 1.0, &result));
     REJECT(BLDRouteSample(points, 2, NAN, 1.0, &result));
     REJECT(BLDRouteSample(points, 2, INFINITY, 1.0, &result));
