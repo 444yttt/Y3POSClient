@@ -38,6 +38,22 @@ static BOOL BLDHasOnboardingView(UIView *view,UIWindow *window,NSUInteger *budge
     for(UIView *child in view.subviews)if(BLDHasOnboardingView(child,window,budget))return YES;
     return NO;
 }
+static BOOL BLDHasOnboardingController(UIViewController *controller, UIWindow *window, NSUInteger *budget) {
+    if (!controller || !*budget) return NO;
+    (*budget)--;
+    UIView *view = controller.viewIfLoaded;
+    if (view.window != window || view.hidden || view.alpha <= 0.01) return NO;
+    NSString *name = NSStringFromClass(controller.class);
+    if ([name hasPrefix:@"OnboardingLib."] || [name hasPrefix:@"_TtC13OnboardingLib"]) return YES;
+    if (BLDHasOnboardingController(controller.presentedViewController, window, budget)) return YES;
+    if ([controller isKindOfClass:UINavigationController.class]) {
+        return BLDHasOnboardingController(((UINavigationController *)controller).topViewController, window, budget);
+    }
+    for (UIViewController *child in controller.childViewControllers) {
+        if (BLDHasOnboardingController(child, window, budget)) return YES;
+    }
+    return NO;
+}
 static BOOL BLDOwnController(UIViewController *controller){
     NSArray *owned=@[@"BLDFormController",@"BLDLibraryController",@"BLDStopsController"];
     if([owned containsObject:NSStringFromClass(controller.class)])return YES;
@@ -61,7 +77,7 @@ static void BLDAppendControllers(UIViewController *controller,UIWindow *window,N
     if(controller.presentedViewController)BLDAppendControllers(controller.presentedViewController,window,lines,seen,depth+1);
 }
 static NSString *BLDRawScreenDiagnostics(void) {
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v12-gpx-replay"];
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"UI: existing-app-window/v13-onboarding"];
     [lines addObjectsFromArray:BLDOnboardingDiagnostics()];
     [lines addObject:[NSString stringWithFormat:@"画面監視タイマー稼働数：%d", BLDOverlayPolling]];
     [lines addObject:BLDGroupResolutionStatus()];
@@ -846,8 +862,10 @@ static BOOL BLDParseNumber(NSString *text, double *value) {
     // readiness only with the native UI exposed, before or after the panel.
     BLDRefreshOnboardingControls(window, self.navigation != nil);
     if (!self.navigation) {
-        NSUInteger budget = 400;
-        BOOL onboarding = BLDHasOnboardingView(window.rootViewController.viewIfLoaded, window, &budget);
+        NSUInteger controllerBudget = 64;
+        NSUInteger viewBudget = 400;
+        BOOL onboarding = BLDHasOnboardingController(window.rootViewController, window, &controllerBudget) ||
+            BLDHasOnboardingView(window.rootViewController.viewIfLoaded, window, &viewBudget);
         BOOL content = BLDHasNativeContent(window);
         BLDObserveStartupScreen(window, content, onboarding);
         if (onboarding || !content) {

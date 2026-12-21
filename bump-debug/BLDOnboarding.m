@@ -44,6 +44,10 @@ static void BLDRecord(NSString *event) {
         });
     }
 }
+static void BLDRecordLaunch(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ BLDRecord(@"launch"); });
+}
 static NSString *BLDCallers(void) {
     NSMutableArray *offsets=[NSMutableArray new];
     for(NSNumber *address in NSThread.callStackReturnAddresses) {
@@ -73,9 +77,23 @@ static BOOL BLDAgeDigits(UITextField *field) {
     return field && !field.secureTextEntry && field.enabled && field.keyboardType==UIKeyboardTypeNumberPad && field.text.length>=1 && field.text.length<=3 &&
         [field.text rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789"].invertedSet].location==NSNotFound;
 }
+static char BLDAgeSubmittedKey;
+
+static BOOL BLDAgeSubmissionStarted(UIView *view) {
+    return view && [objc_getAssociatedObject(view, &BLDAgeSubmittedKey) boolValue];
+}
+
+static void BLDSetAgeSubmissionStarted(UIView *view, BOOL started) {
+    objc_setAssociatedObject(view, &BLDAgeSubmittedKey, started ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 static void (*BLDOriginalAgeChange)(id,SEL);
 static void BLDAgeChanged(id view,SEL selector) {
     NSUInteger budget=100;UITextField *field=BLDField(view,&budget);
+    // This build's native edit action attempts submission for two digits.
+    // Mark it before UIKit or the action can synchronously update our controls.
+    BOOL automatic = BLDAgeDigits(field) && field.text.length == 2;
+    BLDSetAgeSubmissionStarted(view, automatic);
     BLDRecord([NSString stringWithFormat:@"age.edit length=%lu",(unsigned long)field.text.length]);
     BLDOriginalAgeChange(view,selector);
     BLDRecord(@"age.edit returned");
@@ -87,6 +105,7 @@ static BOOL BLDVoidAction(Method method) {
 }
 static void BLDInstallObservation(void) {
     if(!BLDIsSupportedBundleInfo(NSBundle.mainBundle.infoDictionary))return;
+    BLDRecordLaunch();
     if(!BLDOriginalAgeChange) {
         Class age=NSClassFromString(@"OnboardingAPI.AgeView")?:objc_getClass("_TtC13OnboardingAPI7AgeView");
         Method method=class_getInstanceMethod(age,NSSelectorFromString(@"textFieldDidChange"));
@@ -183,7 +202,6 @@ void BLDObserveStartupScreen(UIWindow *window, BOOL hasContent, BOOL onboarding)
 @property(nonatomic,weak) UIViewController *ageController;
 @property(nonatomic,weak) UIView *ageView;
 @property(nonatomic,weak) UITextField *field;
-@property(nonatomic) NSTimeInterval submittedAt;
 - (void)refresh:(UIWindow * _Nullable)window panelPresented:(BOOL)panel;
 @end
 static BLDOnboardingSupport *BLDSupport(void){static BLDOnboardingSupport *support;static dispatch_once_t once;dispatch_once(&once,^{support=[BLDOnboardingSupport new];});return support;}
@@ -209,29 +227,34 @@ static BLDOnboardingSupport *BLDSupport(void){static BLDOnboardingSupport *suppo
         UIView *view=controller.viewIfLoaded;[view addSubview:self.button];
         [NSLayoutConstraint activateConstraints:@[[self.button.centerXAnchor constraintEqualToAnchor:view.centerXAnchor],[self.button.bottomAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.bottomAnchor constant:-20],[self.button.leadingAnchor constraintGreaterThanOrEqualToAnchor:view.safeAreaLayoutGuide.leadingAnchor constant:20],[self.button.trailingAnchor constraintLessThanOrEqualToAnchor:view.safeAreaLayoutGuide.trailingAnchor constant:-20],[self.button.heightAnchor constraintGreaterThanOrEqualToConstant:48]]];
     }
-    self.button.enabled=BLDAgeDigits(field) && NSProcessInfo.processInfo.systemUptime-self.submittedAt>=3;
+    self.button.enabled=BLDAgeDigits(field) && !BLDAgeSubmissionStarted(age);
     self.button.hidden=panel;
 }
 - (void)confirmAge {
     UIViewController *controller=self.ageController;UIView *target=self.ageView;UITextField *field=self.field;
     UIWindow *window=controller.viewIfLoaded.window;NSUInteger budget=100;
-    if(!self.button.enabled || !BLDAgeDigits(field) || !window || BLDFindAgeController(window.rootViewController,window,&budget)!=controller || field.window!=window)return;
+    if(!self.button.enabled || BLDAgeSubmissionStarted(target) || !BLDAgeDigits(field) || !window || BLDFindAgeController(window.rootViewController,window,&budget)!=controller || field.window!=window)return;
     budget=150;if(BLDFindAgeView(controller.viewIfLoaded,&budget)!=target)return;
     Method action=class_getInstanceMethod([target class],NSSelectorFromString(@"tapButton"));
     if(!BLDVoidAction(action))return;
-    self.submittedAt=NSProcessInfo.processInfo.systemUptime;self.button.enabled=NO;
     BLDRecord([NSString stringWithFormat:@"age.manual length=%lu",(unsigned long)field.text.length]);
+    self.button.enabled=NO;
     [field resignFirstResponder];
     // Ending editing may itself advance native onboarding. Do not invoke an
     // action on a detached view or submit a second time after that transition.
     budget=100;
-    if(field.window!=window || !BLDAgeDigits(field) || BLDFindAgeController(window.rootViewController,window,&budget)!=controller){BLDRecord(@"age.manual cancelled");return;}
+    if(field.window!=window || BLDAgeSubmissionStarted(target) || !BLDAgeDigits(field) || BLDFindAgeController(window.rootViewController,window,&budget)!=controller){BLDRecord(@"age.manual cancelled");return;}
+    budget=150;
+    if(BLDFindAgeView(controller.viewIfLoaded,&budget)!=target){BLDRecord(@"age.manual cancelled");return;}
+    BLDSetAgeSubmissionStarted(target, YES);
     ((void (*)(id,SEL))method_getImplementation(action))(target,NSSelectorFromString(@"tapButton"));
     BLDRecord(@"age.manual returned");
 }
 @end
 void BLDRefreshOnboardingControls(UIWindow *window,BOOL panelPresented){[BLDSupport() refresh:window panelPresented:panelPresented];}
 NSArray<NSString *> *BLDOnboardingDiagnostics(void) {
-    NSMutableArray *result=[NSMutableArray arrayWithObject:[NSString stringWithFormat:@"ageConfirmAvailable=%d nativeAgeObserver=%d nativeNavObserver=%d",BLDSupport().button.superview!=nil,BLDOriginalAgeChange!=NULL,BLDOriginalStack!=NULL]];
+    BLDOnboardingSupport *support=BLDSupport();
+    UIView *age=support.ageView;
+    NSMutableArray *result=[NSMutableArray arrayWithObject:[NSString stringWithFormat:@"ageConfirmAvailable=%d ageSubmissionStarted=%d nativeAgeObserver=%d nativeNavObserver=%d",support.button.superview!=nil,age && BLDAgeSubmissionStarted(age),BLDOriginalAgeChange!=NULL,BLDOriginalStack!=NULL]];
     NSMutableArray *events=BLDTrace();@synchronized(events){[result addObjectsFromArray:events];}return result;
 }
