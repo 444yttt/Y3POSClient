@@ -390,6 +390,7 @@ static void ageContinuationChecks(dispatch_block_t completion) {
     after(1.2,^{
         check(!BLDNativeUIReady(),@"native intro controller blocks replay readiness even with ordinary UIKit views");
         [navigation setViewControllers:@[controller] animated:NO];
+        waitFor(^BOOL{return navigation.topViewController==controller && field.window==hostWindow;},100,^{
         BLDRefreshOnboardingControls(hostWindow,NO);
         UIButton *confirm=button(nil,@"bld.confirmNativeAge");
         check(confirm && confirm.enabled && !confirm.hidden,@"only the exact attached native age screen gets a confirmation control");
@@ -447,6 +448,7 @@ static void ageContinuationChecks(dispatch_block_t completion) {
             [content removeFromSuperview];
             [navigation willMoveToParentViewController:nil];[navigation.view removeFromSuperview];[navigation removeFromParentViewController];
             waitFor(^BOOL{return BLDNativeUIReady();},200,^{checkHost();completion();});
+        });
         });
     });
 }
