@@ -369,6 +369,37 @@ static void fixtureNativeAgeTap(id view,SEL selector) {
     manualAgeCommits++;lastConfirmedAge=[field.text copy];
 }
 static void fixtureNativeAgeEdit(id view,SEL selector){(void)view;(void)selector;nativeAgeEdits++;}
+static void checkAfterAgeDestinations(UINavigationController *navigation, dispatch_block_t completion) {
+    Class nextClass=objc_allocateClassPair(UIViewController.class,"OnboardingLib.NextStepViewController",0);
+    objc_registerClassPair(nextClass);
+    UIViewController *next=[nextClass new];
+    UILabel *prompt=[[UILabel alloc] initWithFrame:CGRectMake(20,100,250,80)];
+    prompt.text=@"Next onboarding step";
+    [next.view addSubview:prompt];
+    [navigation setViewControllers:@[next] animated:NO];
+    waitFor(^BOOL{return next.viewIfLoaded.window==hostWindow;},100,^{
+        after(1.5,^{
+            check(navigation.topViewController==next && prompt.window==hostWindow,@"native progression after age keeps the next screen attached");
+            check(button(nil,@"bld.confirmNativeAge")==nil,@"the age helper is gone on the next onboarding screen");
+            check(!BLDNativeUIReady(),@"the next onboarding screen keeps replay pending");
+
+            UIViewController *destination=[UIViewController new];
+            UILabel *destinationContent=[[UILabel alloc] initWithFrame:CGRectMake(20,100,250,80)];
+            destinationContent.text=@"Post-onboarding native content";
+            [destination.view addSubview:destinationContent];
+            [navigation setViewControllers:@[destination] animated:NO];
+            waitFor(^BOOL{return BLDNativeUIReady();},100,^{
+                check(navigation.topViewController==destination && destinationContent.window==hostWindow,@"native post-onboarding content is visible before replay is ready");
+                check(button(nil,@"bld.confirmNativeAge")==nil,@"the age helper stays absent on the post-onboarding screen");
+                [navigation willMoveToParentViewController:nil];
+                [navigation.view removeFromSuperview];
+                [navigation removeFromParentViewController];
+                checkHost();
+                completion();
+            });
+        });
+    });
+}
 static void ageContinuationChecks(dispatch_block_t completion) {
     check(button(nil,@"bld.confirmNativeAge")==nil,@"age assistance is absent from unrelated controllers");
     Class ageClass=objc_getClass("_TtC13OnboardingAPI7AgeView");
@@ -446,8 +477,7 @@ static void ageContinuationChecks(dispatch_block_t completion) {
             UILabel *content=[[UILabel alloc] initWithFrame:CGRectMake(20,100,250,80)];content.text=@"Direct native content";[navigation.view addSubview:content];
             check(!BLDHasNativeContent(hostWindow),@"Bump's empty forwarding navigation stays unready even with an attached placeholder");
             [content removeFromSuperview];
-            [navigation willMoveToParentViewController:nil];[navigation.view removeFromSuperview];[navigation removeFromParentViewController];
-            waitFor(^BOOL{return BLDNativeUIReady();},200,^{checkHost();completion();});
+            checkAfterAgeDestinations(navigation,completion);
         });
         });
     });
@@ -533,7 +563,13 @@ static void runChecks(void) {
 - (void)viewWillDisappear:(BOOL)animated {[super viewWillDisappear:animated];nativeDisappearances++;}
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    if (!scheduled) { scheduled=YES; after(2, ^{ runChecks(); }); }
+    if (!scheduled) {
+        scheduled=YES;
+        waitFor(^BOOL{
+            UIButton *open=button(nil,@"bld.openControls");
+            return open && open.window==hostWindow;
+        },150,^{ runChecks(); });
+    }
 }
 @end
 @interface BLDTestScene : UIResponder <UIWindowSceneDelegate>
