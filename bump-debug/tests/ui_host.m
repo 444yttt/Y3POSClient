@@ -565,10 +565,15 @@ static void runChecks(void) {
     [super viewDidAppear:animated];
     if (!scheduled) {
         scheduled=YES;
-        waitFor(^BOOL{
-            UIButton *open=button(nil,@"bld.openControls");
-            return open && open.window==hostWindow;
-        },150,^{ runChecks(); });
+        after(2, ^{
+            waitFor(^BOOL{
+                UIButton *open=button(nil,@"bld.openControls");
+                return open && open.window==hostWindow;
+            },150,^{
+                [hostWindow layoutIfNeeded];
+                runChecks();
+            });
+        });
     }
 }
 @end
