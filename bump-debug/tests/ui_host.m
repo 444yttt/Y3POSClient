@@ -258,7 +258,7 @@ static void openDebugChecks(void) {
         [toggle sendActionsForControlEvents:UIControlEventTouchUpInside];
         check(!copy.hidden,@"diagnostics can be expanded");
         [copy sendActionsForControlEvents:UIControlEventTouchUpInside];
-        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v12-gpx-replay"],@"diagnostic copy identifies startup revision");
+        check([UIPasteboard.generalPasteboard.string containsString:@"existing-app-window/v13-onboarding"],@"diagnostic copy identifies startup revision");
         check([UIPasteboard.generalPasteboard.string containsString:@"hostBundle="],@"diagnostic copy includes the actual signed bundle identity");
         NSString *diagnostics=UIPasteboard.generalPasteboard.string;
         check([diagnostics containsString:@"appGroup native="] && [diagnostics containsString:@"keychainProbe skipped"],@"diagnostics report container counts and skip keychain probing for unrelated bundle IDs");
