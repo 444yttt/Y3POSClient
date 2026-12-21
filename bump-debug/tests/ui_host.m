@@ -513,7 +513,10 @@ static void runChecks(void) {
     // legitimately win the race while a cold simulator brings up its keyboard.
     nativeAge.text=@"2";
     [nativeAge becomeFirstResponder];
-    after(0.8, ^{
+    waitFor(^BOOL{
+        UIButton *dismiss=button(nil,@"bld.dismissAppKeyboard");
+        return nativeAge.isFirstResponder && dismiss && !dismiss.hidden;
+    },100,^{
         UIButton *dismiss=button(nil,@"bld.dismissAppKeyboard");
         check(nativeAge.isFirstResponder && dismiss && !dismiss.hidden,@"native age screen exposes an explicit keyboard close control");
         check(nativeAge.inputAccessoryView==nil && nativeAge.keyboardType==UIKeyboardTypeNumberPad,@"helper does not replace native keyboard or accessory");
